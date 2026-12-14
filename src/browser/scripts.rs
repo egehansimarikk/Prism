@@ -41,7 +41,7 @@ const SHORTCUTS: &str = r#"
     "h": "history", "j": "downloads", ",": "settings", "=": "zoom-in", "+": "zoom-in",
     "-": "zoom-out", "0": "zoom-reset", "p": "print", "d": "bookmark-page"
   };
-  var ctrlShiftMap = { "o": "bookmarks", "c": "container", "+": "zoom-in", "=": "zoom-in" };
+  var ctrlShiftMap = { "o": "bookmarks", "c": "container", "e": "extensions", "+": "zoom-in", "=": "zoom-in" };
   window.addEventListener("keydown", function (e) {
     if (!e.isTrusted) return;
     var k = (e.key || "").toLowerCase();
@@ -172,7 +172,7 @@ fn script_json(value: &impl Serialize) -> String {
 
 /// Fill `__KEY__` placeholders in one pass over `template`, so text inside a
 /// substituted value is never itself treated as a placeholder.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let extra: usize = values.iter().map(|(_, v)| v.len()).sum();
     let mut out = String::with_capacity(template.len() + extra);
     let mut rest = template;
@@ -573,6 +573,7 @@ mod tests {
         assert!(shortcuts(&t).contains(&t) && !shortcuts(&t).contains("__PRISM_TOKEN__"));
         assert!(find(&t).contains("prism-find") && !find(&t).contains("__PRELUDE__"));
         assert!(shortcuts(&t).contains("prism-pointer"));
+        assert!(shortcuts(&t).contains(r#""e": "extensions""#), "Ctrl+Shift+E opens Extensions from a page");
     }
 
     fn look() -> NewTabLook {

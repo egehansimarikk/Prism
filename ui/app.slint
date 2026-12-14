@@ -3,7 +3,7 @@
 // Web content is NOT drawn by Slint: a WebKitGTK surface is attached as a
 // native child window and positioned by Rust directly below `chrome-height`.
 // Native child surfaces always stack above Slint's drawing, so:
-// * full-page views (`overlay-open`: Settings, Library) make Rust unmap the
+// * full-page views (`overlay-open`: Settings, Library, Extensions) make Rust unmap the
 //   webview and remap + repaint it on close;
 // * floating popovers (`popover-kind`: Downloads, menu, Site Info,
 //   autocomplete) are drawn in a separate override-redirect window
@@ -16,9 +16,11 @@ import {
 import { DownloadsState, DownloadRow } from "downloads_popover.slint";
 import { LibraryState, LibraryPage, HistoryRow, BookmarkRow } from "library.slint";
 import { SettingsState, SettingsPage, DepItem } from "settings.slint";
+import { ExtensionsState, ExtensionsPage, ExtensionRow, RiskRow, ValueRow, VarRow } from "extensions.slint";
 import { PopoverWindow, Suggestion } from "popover_window.slint";
 
-export { Theme, DownloadsState, LibraryState, SettingsState, DownloadRow, HistoryRow, BookmarkRow, DepItem, PopoverWindow, Suggestion }
+export { Theme, DownloadsState, LibraryState, SettingsState, DownloadRow, HistoryRow, BookmarkRow, DepItem, PopoverWindow, Suggestion,
+    ExtensionsState, ExtensionRow, RiskRow, ValueRow, VarRow }
 
 export struct TabData {
     id: int,
@@ -481,15 +483,16 @@ export component AppWindow inherits Window {
     in-out property <bool> show-downloads;
     // Which floating popover is open: 0 none, 1 downloads, 2 main menu,
     // 3 site info, 4 autocomplete. None while a full-page view is open.
-    out property <int> popover-kind: show-settings || show-library ? 0
+    out property <int> popover-kind: show-settings || show-library || show-extensions ? 0
         : show-menu ? 2 : show-downloads ? 1 : show-site-info ? 3
         : show-suggestions && suggestions.length > 0 ? 4 : 0;
 
     // ---------------- Full-page views ----------------
     in-out property <bool> show-settings;
     in-out property <bool> show-library;
+    in-out property <bool> show-extensions;
     // Full-page views cover the page area, so the webview is unmapped.
-    out property <bool> overlay-open: show-settings || show-library;
+    out property <bool> overlay-open: show-settings || show-library || show-extensions;
     out property <length> chrome-height: chrome.preferred-height;
     // Height of the tab strip + navigation bar (popovers anchor below it).
     out property <length> toolbar-bottom: (compact ? 38px : 44px) + (compact ? 56px : 64px);
@@ -530,6 +533,7 @@ export component AppWindow inherits Window {
                 if (event.modifiers.shift) {
                     if (event.text == "O" || event.text == "o") { root.shortcut("bookmarks"); return accept; }
                     if (event.text == "C" || event.text == "c") { root.shortcut("container"); return accept; }
+                    if (event.text == "E" || event.text == "e") { root.shortcut("extensions"); return accept; }
                     if (event.text == "+") { root.shortcut("zoom-in"); return accept; }
                     return reject;
                 }
@@ -827,4 +831,5 @@ export component AppWindow inherits Window {
     // ---------------- Full-page views ----------------
     if root.show-library: LibraryPage { }
     if root.show-settings: SettingsPage { }
+    if root.show-extensions: ExtensionsPage { }
 }

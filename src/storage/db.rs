@@ -1,5 +1,5 @@
 //! SQLite browser database (`~/.local/share/prism/prism.db`): history,
-//! bookmarks, downloads and per-site permissions.
+//! bookmarks, downloads and per-site permissions (userscript tables: `extensions_db.rs`).
 //!
 //! All access happens on the UI thread; every query here is an indexed
 //! lookup or a short bounded scan, well under a frame.
@@ -12,7 +12,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
-const SCHEMA_VERSION: i64 = 1;
+/// 2: userscripts and user styles (`extensions`, `extension_values`).
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS history (
@@ -159,7 +160,7 @@ pub struct Suggestion {
 }
 
 pub struct Database {
-    conn: Connection,
+    pub(super) conn: Connection,
 }
 
 impl Database {
@@ -188,6 +189,7 @@ impl Database {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("cannot create schema")?;
+        conn.execute_batch(super::extensions_db::SCHEMA).context("cannot create the extensions schema")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

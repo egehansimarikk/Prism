@@ -11,12 +11,13 @@
 //! Webview visibility coordinator: WebKitGTK is a native X11 child window,
 //! which always stacks above anything Slint draws. Every tick the active
 //! webview is mapped only while `AppWindow.overlay-open` is false (the
-//! full-page Settings and Library views), and remapped + repainted the moment
+//! full-page Settings, Library and Extensions views), and remapped + repainted the moment
 //! they close. Floating popovers (Downloads, menu, Site Info, autocomplete)
 //! never unmap the page: they are drawn in a separate window stacked above
 //! it, see [`popover`].
 
 mod actions;
+mod extensions;
 mod library;
 mod newtab;
 mod palette;
@@ -36,6 +37,8 @@ use wry::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle
 
 use crate::browser::downloads::DownloadManager;
 use crate::browser::engine::{Engine, EngineEvent, EngineFlags, EngineOptions, Viewport, origin_of};
+use crate::browser::extensions::UserContent;
+use crate::browser::extensions::store::ExtensionStore;
 use crate::browser::hybrid_router::HybridRouter;
 use crate::config::{Config, StartupMode, ThemeMode};
 use crate::storage::db::{Database, DownloadState, format_relative};
@@ -95,6 +98,9 @@ enum BannerAction {
     TryHttps { tab: i32, url: String },
     ShowDownloads,
     OpenSystemSettings,
+    /// Let a userscript's `GM_xmlhttpRequest` reach `host`.
+    ApproveConnect { ext_id: i64, host: String },
+    ReloadTab { tab: i32 },
 }
 
 pub struct App {
@@ -141,6 +147,8 @@ pub struct App {
     first_scan: Cell<bool>,
     install_kind: RefCell<Option<InstallKind>>,
     release: RefCell<Option<ReleaseInfo>>,
+    /// Userscripts and user styles (see [`extensions`]).
+    ext: extensions::ExtensionsCtl,
 }
 
 impl App {
@@ -152,6 +160,7 @@ impl App {
         flags.https_only.set(config.privacy.https_only);
         flags.runtime_available.set(router.runtime().is_some());
         flags.prompt_handoff.set(config.hybrid.prompt_before_handoff);
+        flags.intercept_user_content.set(config.extensions.install_from_web);
 
         let theme_override = if cli.light {
             Some(false)
@@ -164,7 +173,17 @@ impl App {
 
         let downloads = DownloadManager::new(&db, config.downloads.download_dir.clone(), config.downloads.ask_where_to_save);
         let options = engine_options(&config, cli.disable_gpu);
-        let engine = Engine::new(options, newtab::newtab_look(&config), router.rules(), flags.clone(), downloads.policy.clone());
+        // Loaded before the first tab opens, so restored tabs get their scripts.
+        let user_content = UserContent::default();
+        let store = ExtensionStore::load(&db, ExtensionStore::default_dir());
+        let engine = Engine::new(
+            options,
+            newtab::newtab_look(&config),
+            router.rules(),
+            flags.clone(),
+            downloads.policy.clone(),
+            user_content.clone(),
+        );
 
         let tabs_model = Rc::new(VecModel::<TabData>::default());
         let suggestions = Rc::new(VecModel::<Suggestion>::default());
@@ -216,6 +235,7 @@ impl App {
             first_scan: Cell::new(true),
             install_kind: RefCell::new(None),
             release: RefCell::new(None),
+            ext: extensions::ExtensionsCtl::new(store, user_content),
         })
     }
 
@@ -225,6 +245,8 @@ impl App {
         self.load_saved_wallpaper();
         self.apply_chrome_prefs(ui);
         self.populate_settings(ui);
+        self.rebuild_user_content();
+        self.refresh_extensions();
         self.refresh_bookmarks_bar();
         self.sync_downloads();
         ui.set_container_available(self.flags.runtime_available.get());
@@ -369,6 +391,7 @@ impl App {
             if self.config_save_at.get().is_some_and(|at| Instant::now() >= at) {
                 self.save_config_now();
             }
+            self.extensions_tick();
         }
 
         // 7. Every 5 s: follow the desktop's dark/light preference, persist the session.
@@ -557,6 +580,8 @@ impl App {
                 }
                 self.sync_downloads();
             }
+            EngineEvent::Extension { tab, ext_id, body, reply } => self.gm_message(tab, ext_id, body, reply),
+            EngineEvent::InstallRequest { url } => self.extensions_install_request(url),
             EngineEvent::NotificationRequest { tab, origin, request } => {
                 let allowed = self.db.permissions(&origin).map(|p| p.notifications).unwrap_or(false);
                 if allowed {

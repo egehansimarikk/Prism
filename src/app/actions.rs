@@ -45,7 +45,7 @@ impl App {
     /// Open `url` in the active tab (bookmarks bar, Library, suggestions).
     pub(super) fn open_url(&self, url: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
-        ui.set_show_library(false);
+        self.close_pages(&ui);
         ui.set_show_menu(false);
         if self.engine.borrow().active_id().is_none() {
             self.pending_tabs.borrow_mut().push(Some(url.to_string()));
@@ -71,8 +71,7 @@ impl App {
         // Like other browsers: a new tab starts with the cursor in the omnibox.
         if let Some(ui) = self.ui.upgrade() {
             self.close_popovers(&ui);
-            ui.set_show_settings(false);
-            ui.set_show_library(false);
+            self.close_pages(&ui);
             ui.set_url_text(SharedString::new());
             ui.invoke_focus_omnibox();
         }
@@ -80,6 +79,7 @@ impl App {
 
     pub(super) fn close_tab(&self, id: i32) {
         self.router.borrow_mut().close(id);
+        self.gm_tab_closed(id);
         let remaining = {
             let mut engine = self.engine.borrow_mut();
             engine.close_tab(id);
@@ -212,6 +212,8 @@ impl App {
             }
             Some(BannerAction::ShowDownloads) => self.toggle_popover(&ui, Popover::Downloads),
             Some(BannerAction::OpenSystemSettings) => self.open_settings(&ui, 5),
+            Some(BannerAction::ApproveConnect { ext_id, host }) => self.approve_connect(ext_id, &host),
+            Some(BannerAction::ReloadTab { tab }) => self.engine.borrow().reload_tab(tab),
             None => {}
         }
     }
@@ -446,14 +448,22 @@ impl App {
         self.hide_suggestions(ui);
     }
 
+    /// Close the full-page views (Settings, Library, Extensions).
+    pub(super) fn close_pages(&self, ui: &AppWindow) {
+        ui.set_show_settings(false);
+        ui.set_show_library(false);
+        if ui.get_show_extensions() {
+            self.close_extensions(ui);
+        }
+    }
+
     pub(super) fn toggle_popover(&self, ui: &AppWindow, which: Popover) {
         let open = match which {
             Popover::Menu => ui.get_show_menu(),
             Popover::Downloads => ui.get_show_downloads(),
         };
         self.close_popovers(ui);
-        ui.set_show_settings(false);
-        ui.set_show_library(false);
+        self.close_pages(ui);
         match which {
             Popover::Menu => ui.set_show_menu(!open),
             Popover::Downloads => {
@@ -467,7 +477,7 @@ impl App {
 
     pub(super) fn open_library(&self, ui: &AppWindow, section: i32) {
         self.close_popovers(ui);
-        ui.set_show_settings(false);
+        self.close_pages(ui);
         let state = ui.global::<LibraryState>();
         state.set_section(section);
         state.set_query(SharedString::new());
@@ -481,7 +491,7 @@ impl App {
 
     pub(super) fn open_settings(&self, ui: &AppWindow, category: i32) {
         self.close_popovers(ui);
-        ui.set_show_library(false);
+        self.close_pages(ui);
         let state = ui.global::<SettingsState>();
         state.set_category(category);
         state.set_query(SharedString::new());
@@ -489,7 +499,7 @@ impl App {
         ui.set_show_settings(true);
     }
 
-    /// Esc, handled centrally: autocomplete → popovers → full pages → find → omnibox.
+    /// Esc, handled centrally: autocomplete → popovers → full pages (innermost dialog first) → find → omnibox.
     pub(super) fn escape(&self, ui: &AppWindow) {
         if ui.get_show_suggestions() {
             self.hide_suggestions(ui);
@@ -509,6 +519,10 @@ impl App {
             } else {
                 ui.set_show_settings(false);
             }
+            return;
+        }
+        if ui.get_show_extensions() {
+            self.extensions_escape(ui);
             return;
         }
         if ui.get_show_library() {
@@ -544,8 +558,7 @@ impl App {
             }
             "focus-omnibox" => {
                 self.close_popovers(ui);
-                ui.set_show_settings(false);
-                ui.set_show_library(false);
+                self.close_pages(ui);
                 ui.invoke_focus_omnibox();
             }
             "reload" => self.engine.borrow().reload(),
@@ -553,8 +566,7 @@ impl App {
             "forward" => self.engine.borrow().go_forward(),
             "find" => {
                 self.close_popovers(ui);
-                ui.set_show_settings(false);
-                ui.set_show_library(false);
+                self.close_pages(ui);
                 self.open_find(ui);
             }
             "find-close" => self.close_find(ui),
@@ -596,6 +608,13 @@ impl App {
                 }
             }
             "settings-system" => self.open_settings(ui, 5),
+            "extensions" => {
+                if ui.get_show_extensions() {
+                    self.close_extensions(ui);
+                } else {
+                    self.open_extensions(ui);
+                }
+            }
             "zoom-in" => self.zoom_step(1),
             "zoom-out" => self.zoom_step(-1),
             "zoom-reset" => self.zoom_step(0),

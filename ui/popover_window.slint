@@ -99,6 +99,7 @@ export component PopoverWindow inherits Window {
                 MenuItem { text: "Downloads"; icon: Icons.download; trailing: "Ctrl+J"; clicked => { root.shortcut("downloads"); } }
                 MenuItem { text: "History"; icon: Icons.history; trailing: "Ctrl+H"; clicked => { root.shortcut("history"); } }
                 MenuItem { text: "Bookmarks"; icon: Icons.bookmark; trailing: "Ctrl+Shift+O"; clicked => { root.shortcut("bookmarks"); } }
+                MenuItem { text: "Extensions"; icon: Icons.extension; trailing: "Ctrl+Shift+E"; clicked => { root.shortcut("extensions"); } }
                 Divider { }
                 MenuItem { text: "Find…"; icon: Icons.search; trailing: "Ctrl+F"; clicked => { root.shortcut("find"); } }
                 HorizontalLayout {

@@ -26,7 +26,9 @@ gtk = "0.18"
 gdk-x11-sys = { package = "gdkx11-sys", version = "0.18" }
 # Direct Xlib calls on the webview's container window (map/unmap, focus, background); already used by wry.
 x11-dl = "2.21"
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+# Raw JavaScriptCore values for userscript message replies (same version webkit2gtk-sys links).
+javascriptcore-rs-sys = "=1.1.1"
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
@@ -44,6 +46,7 @@ anyhow = "1"
 base64 = "0.22"
 toml = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
+regex = "1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 [dev-dependencies]

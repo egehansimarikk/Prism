@@ -225,6 +225,22 @@ impl Default for EngineConfig {
     }
 }
 
+/// Global switches of the extension system; each item's own state lives in `prism.db`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extensions {
+    pub userscripts_enabled: bool,
+    pub userstyles_enabled: bool,
+    /// Offer to install `*.user.js` / `*.user.css` links instead of showing their source.
+    pub install_from_web: bool,
+}
+
+impl Default for Extensions {
+    fn default() -> Self {
+        Self { userscripts_enabled: true, userstyles_enabled: true, install_from_web: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
@@ -234,6 +250,7 @@ pub struct Config {
     pub downloads: Downloads,
     pub hybrid: Hybrid,
     pub engine: EngineConfig,
+    pub extensions: Extensions,
 }
 
 impl Config {
@@ -434,6 +451,7 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "[general]\nsearch_engine_url = \"https://s.test/?q=%s\"\n").unwrap();
         let cfg = Config::load_from(dir.path());
         assert!(cfg.privacy.adblock_enabled, "missing sections fall back to defaults");
+        assert!(cfg.extensions.userscripts_enabled && cfg.extensions.install_from_web);
         assert_eq!(cfg.search_url("a b&c"), "https://s.test/?q=a+b%26c");
         assert_eq!(cfg.search_engine_index(), SEARCH_ENGINES.len());
     }

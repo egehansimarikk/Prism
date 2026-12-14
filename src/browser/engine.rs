@@ -23,6 +23,10 @@
 //! use wry's `set_visible`, which also hides the view at the GTK level so
 //! background tabs are throttled.
 //!
+//! Userscripts and user styles ([`super::extensions`]) are added to each
+//! tab's own `UserContentManager` next to wry's init scripts and are swapped
+//! in place by [`Engine::sync_user_content`] when they change.
+//!
 //! wry callbacks never touch [`Engine`] directly (that would re-enter a
 //! `RefCell` borrow while e.g. `load_url` runs). They push [`EngineEvent`]s
 //! onto a shared queue that the UI loop drains each frame.
@@ -44,6 +48,7 @@ use wry::raw_window_handle::HasWindowHandle;
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtUnix};
 
 use super::downloads::{Decision, SharedPolicy};
+use super::extensions::{AttachedContent, GmReply, UserContent};
 use super::hybrid_router::{DETECTOR_SCRIPT, DetectorMessage, HandoffReason, RouteRules};
 use super::scripts::{self, NewTabLook};
 use crate::config::{NewTabTheme, clamp_dim};
@@ -79,6 +84,11 @@ pub enum EngineEvent {
     PagePointerDown,
     /// The New Tab page's customization panel was used.
     NewTab { tab: i32, action: NewTabAction },
+    /// A userscript in its own script world sent a GM request (`ext_id` is
+    /// known from the world-scoped handler it arrived on, so it is not forgeable).
+    Extension { tab: i32, ext_id: i64, body: String, reply: GmReply },
+    /// A `*.user.js` / `*.user.css` link was opened: offer to install it.
+    InstallRequest { url: String },
 }
 
 /// A request from the New Tab page's customization panel.
@@ -110,6 +120,8 @@ pub struct EngineFlags {
     pub https_only: Cell<bool>,
     pub runtime_available: Cell<bool>,
     pub prompt_handoff: Cell<bool>,
+    /// Turn `*.user.js` / `*.user.css` navigations into install requests.
+    pub intercept_user_content: Cell<bool>,
 }
 
 pub struct Tab {
@@ -121,6 +133,8 @@ pub struct Tab {
     webview: WebView,
     /// The X11 container window wry created for this view (child of the Slint window).
     xid: Option<c_ulong>,
+    /// Userscripts and styles added to this tab's content manager.
+    attached: Option<AttachedContent>,
 }
 
 /// Physical-pixel rectangle the active webview occupies.
@@ -339,6 +353,26 @@ pub struct Engine {
     /// The Slint window (parent of every container), for keyboard focus.
     chrome_xid: Option<c_ulong>,
     x11: Option<X11>,
+    user_content: UserContent,
+}
+
+/// Add the current user content to a tab; GM requests go onto the event queue.
+fn attach_user_content(content: &UserContent, events: &EventQueue, tab: i32, webview: &WebView) -> Option<AttachedContent> {
+    let manager = webview.webview().user_content_manager()?;
+    let q = events.clone();
+    Some(content.attach(&manager, move |ext_id, body, reply| {
+        q.borrow_mut().push_back(EngineEvent::Extension { tab, ext_id, body, reply });
+    }))
+}
+
+/// A link to a userscript or user style (`*.user.js` / `*.user.css`, query ignored).
+pub fn is_user_content_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    if !matches!(u.scheme(), "http" | "https" | "file") {
+        return false;
+    }
+    let path = u.path().to_ascii_lowercase();
+    path.ends_with(".user.js") || path.ends_with(".user.css")
 }
 
 impl Engine {
@@ -349,6 +383,7 @@ impl Engine {
         rules: RouteRules,
         flags: Rc<EngineFlags>,
         downloads: SharedPolicy,
+        user_content: UserContent,
     ) -> Self {
         let _ = std::fs::create_dir_all(&options.data_dir);
         Self {
@@ -371,6 +406,7 @@ impl Engine {
             covered: false,
             chrome_xid: None,
             x11: X11::open(),
+            user_content,
         }
     }
 
@@ -410,6 +446,9 @@ impl Engine {
         let start_html = initial_url.is_none().then(|| self.start_html());
         let user_agent = self.options.user_agent.clone();
         let do_not_track = self.options.do_not_track;
+        // With user content, the first page loads only after it is attached,
+        // so a document-start script cannot miss the first document.
+        let defer_load = initial_url.is_some() && !self.user_content.is_empty();
 
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_bounds(self.viewport.unwrap_or(Viewport { x: 0, y: 0, width: 1, height: 1 }).rect())
@@ -432,6 +471,10 @@ impl Engine {
         let nav_q = q.clone();
         let nav_flags = flags.clone();
         builder = builder.with_navigation_handler(move |url: String| {
+            if nav_flags.intercept_user_content.get() && is_user_content_url(&url) {
+                nav_q.borrow_mut().push_back(EngineEvent::InstallRequest { url });
+                return false;
+            }
             if nav_flags.adblock.get() && content_filter::is_blocked(&url) {
                 nav_q.borrow_mut().push_back(EngineEvent::Blocked { url });
                 return false;
@@ -507,6 +550,7 @@ impl Engine {
         }
 
         builder = match &initial_url {
+            Some(_) if defer_load => builder,
             Some(u) => builder.with_url(u.as_str()),
             None => builder.with_html(start_html.unwrap_or_default()),
         };
@@ -522,6 +566,10 @@ impl Engine {
             x11.clear_background(xid);
         }
         self.apply_settings(&webview);
+        let attached = attach_user_content(&self.user_content, &self.events, id, &webview);
+        if let (true, Some(u)) = (defer_load, &initial_url) {
+            webview.load_url(u).map_err(|e| anyhow!("load failed: {e}"))?;
+        }
 
         let view = webview.webview();
         if register_downloads {
@@ -558,6 +606,7 @@ impl Engine {
             zoom: self.options.default_zoom,
             webview,
             xid,
+            attached,
         });
         self.select(id);
         Ok(id)
@@ -922,6 +971,29 @@ impl Engine {
         }
     }
 
+    /// Re-attach user content to every tab whose copy is out of date. Styles
+    /// change in open pages at once; scripts run from the next page load.
+    pub fn sync_user_content(&mut self) {
+        let generation = self.user_content.generation();
+        for tab in &mut self.tabs {
+            if tab.attached.as_ref().is_some_and(|a| a.generation() == generation) {
+                continue;
+            }
+            let Some(manager) = tab.webview.webview().user_content_manager() else { continue };
+            if let Some(old) = tab.attached.take() {
+                old.detach(&manager);
+            }
+            tab.attached = attach_user_content(&self.user_content, &self.events, tab.id, &tab.webview);
+        }
+    }
+
+    /// Reload tab `id` (e.g. so changed userscripts run).
+    pub fn reload_tab(&self, id: i32) {
+        if let Some(t) = self.tab(id) {
+            t.webview.webview().reload();
+        }
+    }
+
     /// Current URL as reported by WebKit (tracks in-page navigations).
     pub fn live_url(&self, id: i32) -> Option<String> {
         self.tab(id).and_then(|t| t.webview.url().ok())
@@ -1233,6 +1305,16 @@ mod tests {
         assert_eq!(states, vec![set(&[1]), set(&[]), set(&[]), set(&[]), set(&[3]), set(&[1]), set(&[])]);
         // The old tab is GTK-hidden when the switch happens under the overlay.
         assert_eq!(transition(Some(1), true, Some(2), true), (vec![Op::Hide(1)], None, false));
+    }
+
+    #[test]
+    fn user_content_links() {
+        assert!(is_user_content_url("https://update.greasyfork.org/scripts/1/Name.user.js"));
+        assert!(is_user_content_url("https://x.test/s/Dark.USER.CSS?v=2"));
+        assert!(is_user_content_url("file:///home/u/a.user.js"));
+        assert!(!is_user_content_url("https://x.test/app.js"));
+        assert!(!is_user_content_url("https://x.test/?f=a.user.js"), "only the path counts");
+        assert!(!is_user_content_url("data:text/plain,a.user.js"));
     }
 
     #[test]

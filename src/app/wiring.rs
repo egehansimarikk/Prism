@@ -5,7 +5,7 @@ use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 
 use super::with_app;
-use crate::{AppWindow, DownloadsState, LibraryState, PopoverWindow, SettingsState};
+use crate::{AppWindow, DownloadsState, ExtensionsState, LibraryState, PopoverWindow, SettingsState};
 
 pub fn wire(ui: &AppWindow, popover: &PopoverWindow) {
     // ---- Main window lifecycle ----
@@ -117,6 +117,9 @@ pub fn wire(ui: &AppWindow, popover: &PopoverWindow) {
         });
     }
 
+    // ---- Extensions ----
+    wire_extensions(ui);
+
     // ---- Settings ----
     let settings = ui.global::<SettingsState>();
     settings.on_set_bool(|key, value| with_app(|app| app.settings_set_bool(&key, value)));
@@ -141,6 +144,45 @@ pub fn wire(ui: &AppWindow, popover: &PopoverWindow) {
             }
         });
     }
+}
+
+fn wire_extensions(ui: &AppWindow) {
+    let ext = ui.global::<ExtensionsState>();
+    {
+        let weak = ui.as_weak();
+        ext.on_close(move || {
+            if let Some(ui) = weak.upgrade() {
+                with_app(|app| app.close_extensions(&ui));
+            }
+        });
+    }
+    ext.on_set_master(|key, on| with_app(|app| app.extensions_set_master(&key, on)));
+    ext.on_toggle(|id, on| with_app(|app| app.extensions_toggle(id, on)));
+    ext.on_install_file(|| with_app(|app| app.extensions_install_file()));
+    ext.on_install_url(|url| with_app(|app| app.extensions_install_url(&url)));
+    ext.on_confirm_install(|| with_app(|app| app.extensions_confirm_install()));
+    ext.on_cancel_install(|| with_app(|app| app.cancel_install()));
+    ext.on_new_item(|section| with_app(|app| app.extensions_new_item(section)));
+    ext.on_edit(|id| with_app(|app| app.extensions_edit(id)));
+    ext.on_save_editor(|| with_app(|app| app.extensions_save_editor()));
+    ext.on_close_editor(|| with_app(|app| app.extensions_close_editor()));
+    ext.on_editor_external(|| with_app(|app| app.extensions_editor_external()));
+    ext.on_editor_reload(|| with_app(|app| app.extensions_editor_reload()));
+    ext.on_open_detail(|id| with_app(|app| app.extensions_open_detail(id)));
+    ext.on_add_user_match(|site| with_app(|app| app.extensions_add_site(false, &site)));
+    ext.on_remove_user_match(|site| with_app(|app| app.extensions_remove_site(false, &site)));
+    ext.on_add_user_exclude(|site| with_app(|app| app.extensions_add_site(true, &site)));
+    ext.on_remove_user_exclude(|site| with_app(|app| app.extensions_remove_site(true, &site)));
+    ext.on_set_run_at(|i| with_app(|app| app.extensions_set_run_at(i)));
+    ext.on_set_inject_into(|i| with_app(|app| app.extensions_set_inject_into(i)));
+    ext.on_remove_approved(|host| with_app(|app| app.extensions_remove_approved(&host)));
+    ext.on_delete_value(|key| with_app(|app| app.extensions_delete_value(Some(&key))));
+    ext.on_clear_values(|| with_app(|app| app.extensions_delete_value(None)));
+    ext.on_set_var(|name, value| with_app(|app| app.extensions_set_var(&name, &value)));
+    ext.on_set_var_index(|name, i| with_app(|app| app.extensions_set_var_index(&name, i)));
+    ext.on_ask_remove(|id| with_app(|app| app.extensions_ask_remove(id)));
+    ext.on_confirm_remove(|| with_app(|app| app.extensions_confirm_remove()));
+    ext.on_open_link(|url| with_app(|app| app.extensions_open_link(&url)));
 }
 
 fn wire_downloads(ui: &AppWindow, downloads: &DownloadsState) {
