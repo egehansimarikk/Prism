@@ -214,6 +214,7 @@ impl App {
             Some(BannerAction::OpenSystemSettings) => self.open_settings(&ui, 5),
             Some(BannerAction::ApproveConnect { ext_id, host }) => self.approve_connect(ext_id, &host),
             Some(BannerAction::ReloadTab { tab }) => self.engine.borrow().reload_tab(tab),
+            Some(BannerAction::RestartContainer) => self.container_restart(),
             None => {}
         }
     }
@@ -376,8 +377,34 @@ impl App {
         popover.set_site_autoplay(perms.autoplay);
         popover.set_site_mixed(perms.allow_mixed_content);
         popover.set_site_status(SharedString::new());
+        popover.set_site_blocking_available(is_web(&url) && self.flags.adblock.get());
+        popover.set_site_blocking(!self.flags.filters_paused_for(&url));
+        let tab = self.engine.borrow().active_id().unwrap_or(0);
+        popover.set_site_scripts(slint::ModelRc::new(slint::VecModel::from(self.site_scripts(tab, &url))));
         *self.site_origin.borrow_mut() = origin;
         ui.set_show_site_info(true);
+    }
+
+    /// Site Info's "Ad & tracker blocking" switch: pause or resume it for the
+    /// site, then reload so the page loads with (or without) its blocked parts.
+    pub(super) fn site_blocking_changed(&self, on: bool) {
+        let origin = self.site_origin.borrow().clone();
+        let Some(host) = url::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_string)) else { return };
+        self.set_site_blocking(&host, on);
+        self.popover.set_site_blocking(on);
+        self.popover.set_site_status(if on { "Blocking resumed. Reloading…" } else { "Blocking paused on this site. Reloading…" }.into());
+        if let Some(tab) = self.engine.borrow().active_id() {
+            self.engine.borrow().reload_tab(tab);
+        }
+    }
+
+    /// Site Info: run a userscript's menu command on the active page.
+    pub(super) fn site_run_command(&self, ext_id: i32, command: &str) {
+        let Some(tab) = self.engine.borrow().active_id() else { return };
+        self.run_menu_command(tab, ext_id as i64, command);
+        if let Some(ui) = self.ui.upgrade() {
+            self.close_popovers(&ui);
+        }
     }
 
     pub(super) fn site_permission_changed(&self, key: &str, value: bool) {

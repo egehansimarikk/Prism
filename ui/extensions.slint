@@ -19,6 +19,27 @@ export struct ExtensionRow {
     // "Page", "Isolated" or "" (styles).
     world: string,
     error: string,
+    // "v1.2 available" after an update check.
+    update: string,
+}
+
+export struct FilterRow {
+    id: int,
+    title: string,
+    detail: string,
+    source: string,
+    enabled: bool,
+    // builtin, url, custom, file
+    kind: string,
+    busy: bool,
+    error: string,
+}
+
+export struct ContainerRow {
+    id: int,
+    name: string,
+    detail: string,
+    enabled: bool,
 }
 
 export struct RiskRow {
@@ -44,7 +65,7 @@ export struct VarRow {
 }
 
 export global ExtensionsState {
-    // 0 = userscripts, 1 = user styles
+    // 0 = userscripts, 1 = user styles, 2 = filter lists, 3 = container
     in-out property <int> section;
     in property <[ExtensionRow]> scripts;
     in property <[ExtensionRow]> styles;
@@ -53,7 +74,31 @@ export global ExtensionsState {
     in property <bool> install-from-web;
     in property <string> status;
 
-    // Install from URL
+    // Filter lists
+    in property <[FilterRow]> filters;
+    in property <[string]> filter-presets;
+    in property <bool> filters-enabled;
+    in property <string> filter-summary;
+
+    // Container extensions
+    in property <bool> container-available;
+    in property <bool> container-supported;
+    in property <bool> container-restart-needed;
+    in property <string> container-runtime;
+    in property <string> container-note;
+    in property <[ContainerRow]> container-extensions;
+    in property <[string]> container-installed;
+    in-out property <bool> show-container-add;
+    in property <string> container-add-name;
+    in property <string> container-add-version;
+    in property <string> container-add-description;
+    in property <string> container-add-source;
+    in property <[RiskRow]> container-add-risks;
+    in property <string> container-add-error;
+    in property <bool> container-add-busy;
+
+    // Install from URL (0: a userscript or style, 1: a filter list subscription)
+    in-out property <int> url-dialog-kind;
     in-out property <bool> show-url-dialog;
     in-out property <string> url-input;
     in property <string> url-error;
@@ -75,7 +120,9 @@ export global ExtensionsState {
     in property <string> install-error;
 
     // Editor: -1 closed, 0 a new item, otherwise the item being edited.
+    // editor-kind 1 = a filter list ("My filters").
     in-out property <int> editor-id: -1;
+    in-out property <int> editor-kind;
     in-out property <string> editor-text;
     in property <string> editor-title;
     in property <string> editor-status;
@@ -90,6 +137,8 @@ export global ExtensionsState {
     in property <string> detail-description;
     in property <string> detail-homepage;
     in property <string> detail-source-url;
+    in property <bool> detail-can-update;
+    in property <string> detail-update;
     in property <string> detail-file;
     in property <[string]> detail-sites;
     in property <[string]> detail-user-matches;
@@ -139,6 +188,25 @@ export global ExtensionsState {
     callback ask-remove(int);
     callback confirm-remove();
     callback open-link(string);
+    callback check-updates(int);
+    callback install-update(int);
+
+    callback set-filters-enabled(bool);
+    callback filter-toggle(int, bool);
+    callback filter-update(int);
+    callback filter-update-all();
+    callback filter-remove(int);
+    callback filter-edit(int);
+    callback filter-add-preset(string);
+    callback filter-import-file();
+
+    callback container-open(string);
+    callback container-load-unpacked();
+    callback container-confirm-add();
+    callback container-cancel-add();
+    callback container-toggle(int, bool);
+    callback container-remove(int);
+    callback container-restart();
 }
 
 component Card inherits Rectangle {
@@ -224,6 +292,12 @@ component ExtensionListRow inherits Rectangle {
                 color: Theme.on-surface-variant;
             }
         }
+        if root.item.update != "": TonalButton {
+            y: (parent.height - self.height) / 2;
+            text: root.item.update;
+            icon: Icons.download;
+            clicked => { ExtensionsState.install-update(root.item.id); }
+        }
         Switch {
             y: (parent.height - self.height) / 2;
             checked: root.item.enabled;
@@ -247,6 +321,106 @@ component ExtensionListRow inherits Rectangle {
             icon: Icons.delete;
             tooltip: "Remove";
             clicked => { ExtensionsState.ask-remove(root.item.id); }
+        }
+    }
+}
+
+component FilterListRow inherits Rectangle {
+    in property <FilterRow> item;
+    height: 72px;
+    border-radius: Theme.shape-md;
+    background: ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity) : transparent;
+    ta := TouchArea { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 14px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            border-radius: 20px;
+            background: root.item.enabled ? Theme.secondary-container : Theme.surface-container-highest;
+            Icon {
+                icon: root.item.kind == "custom" ? Icons.edit : root.item.kind == "url" ? Icons.link : Icons.shield;
+                tint: root.item.enabled ? Theme.on-secondary-container : Theme.on-surface-variant;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.item.title; overflow: elide; font-weight: 600; color: root.item.enabled ? Theme.on-surface : Theme.on-surface-variant; }
+            Text {
+                text: root.item.error != "" ? root.item.error : root.item.detail;
+                overflow: elide;
+                font-size: Theme.label-md;
+                color: root.item.error != "" ? Theme.error : Theme.on-surface-variant;
+            }
+            if root.item.source != "": Text { text: root.item.source; overflow: elide; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        }
+        if root.item.busy: Rectangle {
+            width: 64px;
+            LinearProgress { y: (parent.height - self.height) / 2; width: parent.width; progress: -1; }
+        }
+        Switch {
+            y: (parent.height - self.height) / 2;
+            checked: root.item.enabled;
+            accessible-label: "Use " + root.item.title;
+            toggled(on) => { ExtensionsState.filter-toggle(root.item.id, on); }
+        }
+        if root.item.kind == "url": IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.reload;
+            tooltip: "Update now";
+            enabled: !root.item.busy;
+            clicked => { ExtensionsState.filter-update(root.item.id); }
+        }
+        if root.item.kind == "custom": IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.edit;
+            tooltip: "Edit rules";
+            clicked => { ExtensionsState.filter-edit(root.item.id); }
+        }
+        if root.item.kind != "builtin": IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.delete;
+            tooltip: "Remove";
+            clicked => { ExtensionsState.filter-remove(root.item.id); }
+        }
+    }
+}
+
+component ContainerExtensionRow inherits Rectangle {
+    in property <ContainerRow> item;
+    height: 64px;
+    border-radius: Theme.shape-md;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 14px;
+        Avatar {
+            y: (parent.height - self.height) / 2;
+            label: "C";
+            active: root.item.enabled;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.item.name; overflow: elide; font-weight: 600; color: Theme.on-surface; }
+            Text { text: root.item.detail; overflow: elide; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        }
+        Switch {
+            y: (parent.height - self.height) / 2;
+            checked: root.item.enabled;
+            accessible-label: "Load " + root.item.name;
+            toggled(on) => { ExtensionsState.container-toggle(root.item.id, on); }
+        }
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.delete;
+            tooltip: "Remove from the container";
+            clicked => { ExtensionsState.container-remove(root.item.id); }
         }
     }
 }
@@ -401,33 +575,77 @@ export component ExtensionsPage inherits Rectangle {
                 }
                 SegmentedButton {
                     y: 16px;
-                    width: 300px;
-                    options: ["Userscripts", "Styles"];
+                    width: root.width > 1100px ? 480px : 400px;
+                    options: ["Scripts", "Styles", "Filters", "Container"];
                     selected <=> ExtensionsState.section;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                OutlinedButton {
+                if ExtensionsState.section <= 1: IconButton {
                     y: 16px;
-                    text: root.width > 900px ? "From file" : "";
+                    icon: Icons.reload;
+                    tooltip: "Check for updates";
+                    clicked => { ExtensionsState.check-updates(-1); }
+                }
+                if ExtensionsState.section <= 1: OutlinedButton {
+                    y: 16px;
+                    text: root.width > 1100px ? "From file" : "";
                     icon: Icons.folder;
                     accessible-label: "Install from a file";
                     clicked => { ExtensionsState.install-file(); }
                 }
-                OutlinedButton {
+                if ExtensionsState.section <= 1: OutlinedButton {
                     y: 16px;
-                    text: root.width > 900px ? "From URL" : "";
+                    text: root.width > 1100px ? "From URL" : "";
                     icon: Icons.link;
                     accessible-label: "Install from a URL";
                     clicked => {
                         ExtensionsState.url-input = "";
+                        ExtensionsState.url-dialog-kind = 0;
                         ExtensionsState.show-url-dialog = true;
                     }
                 }
-                FilledButton {
+                if ExtensionsState.section <= 1: FilledButton {
                     y: 16px;
                     text: ExtensionsState.section == 0 ? "New script" : "New style";
                     icon: Icons.add;
                     clicked => { ExtensionsState.new-item(ExtensionsState.section); }
+                }
+                if ExtensionsState.section == 2: IconButton {
+                    y: 16px;
+                    icon: Icons.reload;
+                    tooltip: "Update all subscriptions";
+                    clicked => { ExtensionsState.filter-update-all(); }
+                }
+                if ExtensionsState.section == 2: OutlinedButton {
+                    y: 16px;
+                    text: root.width > 1100px ? "Import file" : "";
+                    icon: Icons.folder;
+                    accessible-label: "Import a filter list file";
+                    clicked => { ExtensionsState.filter-import-file(); }
+                }
+                if ExtensionsState.section == 2: OutlinedButton {
+                    y: 16px;
+                    text: root.width > 1100px ? "My filters" : "";
+                    icon: Icons.edit;
+                    accessible-label: "Edit my filters";
+                    clicked => { ExtensionsState.filter-edit(0); }
+                }
+                if ExtensionsState.section == 2: FilledButton {
+                    y: 16px;
+                    text: "Add list";
+                    icon: Icons.add;
+                    clicked => {
+                        ExtensionsState.url-input = "";
+                        ExtensionsState.url-dialog-kind = 1;
+                        ExtensionsState.show-url-dialog = true;
+                    }
+                }
+                if ExtensionsState.section == 3: FilledButton {
+                    y: 16px;
+                    text: "Load unpacked";
+                    icon: Icons.folder;
+                    enabled: ExtensionsState.container-available;
+                    clicked => { ExtensionsState.container-load-unpacked(); }
                 }
             }
         }
@@ -442,7 +660,7 @@ export component ExtensionsPage inherits Rectangle {
                 padding: 16px;
                 spacing: 12px;
 
-                Card {
+                if ExtensionsState.section <= 1: Card {
                     if ExtensionsState.section == 0: SwitchRow {
                         text: "Run userscripts";
                         detail: "Turns every userscript on or off without changing their own switches.";
@@ -493,6 +711,89 @@ export component ExtensionsPage inherits Rectangle {
                     vertical-stretch: 1;
                     for item in ExtensionsState.styles: ExtensionListRow { item: item; style: true; }
                 }
+
+                // ---- Filter lists ----
+                if ExtensionsState.section == 2: Card {
+                    SwitchRow {
+                        text: "Block ads and trackers";
+                        detail: ExtensionsState.filter-summary;
+                        checked: ExtensionsState.filters-enabled;
+                        toggled(on) => { ExtensionsState.set-filters-enabled(on); }
+                    }
+                }
+                if ExtensionsState.section == 2 && ExtensionsState.filter-presets.length > 0: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: "Popular lists:"; vertical-alignment: center; color: Theme.on-surface-variant; }
+                    for preset in ExtensionsState.filter-presets: TonalButton {
+                        text: preset;
+                        icon: Icons.add;
+                        clicked => { ExtensionsState.filter-add-preset(preset); }
+                    }
+                }
+                if ExtensionsState.section == 2: ListView {
+                    vertical-stretch: 1;
+                    for item in ExtensionsState.filters: FilterListRow { item: item; }
+                }
+
+                // ---- Container extensions ----
+                if ExtensionsState.section == 3: Card {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 10px;
+                        Text {
+                            text: ExtensionsState.container-available ? "Compatibility container: " + ExtensionsState.container-runtime : "No compatibility container";
+                            font-size: Theme.body-lg;
+                            color: Theme.on-surface;
+                        }
+                        Text { text: ExtensionsState.container-note; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            TonalButton {
+                                text: "Chrome Web Store";
+                                icon: Icons.open-external;
+                                enabled: ExtensionsState.container-available;
+                                clicked => { ExtensionsState.container-open("store"); }
+                            }
+                            TonalButton {
+                                text: "Manage in container";
+                                icon: Icons.extension;
+                                enabled: ExtensionsState.container-available;
+                                clicked => { ExtensionsState.container-open("extensions"); }
+                            }
+                            if ExtensionsState.container-restart-needed: FilledButton {
+                                text: "Restart container";
+                                icon: Icons.reload;
+                                clicked => { ExtensionsState.container-restart(); }
+                            }
+                        }
+                    }
+                }
+                if ExtensionsState.section == 3: Text {
+                    text: ExtensionsState.container-extensions.length == 0
+                        ? "No unpacked extensions. “Load unpacked” adds an extension folder (with a manifest.json) to the container."
+                        : "Loaded unpacked:";
+                    wrap: word-wrap;
+                    color: Theme.on-surface-variant;
+                }
+                if ExtensionsState.section == 3: VerticalLayout {
+                    for item in ExtensionsState.container-extensions: ContainerExtensionRow { item: item; }
+                }
+                if ExtensionsState.section == 3 && ExtensionsState.container-installed.length > 0: Text {
+                    text: "Installed in the container profile (manage them in the container):";
+                    color: Theme.on-surface-variant;
+                }
+                if ExtensionsState.section == 3: ListView {
+                    vertical-stretch: 1;
+                    for name in ExtensionsState.container-installed: Text {
+                        height: 28px;
+                        text: "• " + name;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        color: Theme.on-surface;
+                    }
+                }
             }
         }
     }
@@ -526,13 +827,13 @@ export component ExtensionsPage inherits Rectangle {
                             color: ExtensionsState.editor-error ? Theme.error : Theme.on-surface-variant;
                         }
                     }
-                    if ExtensionsState.editor-id > 0: TextButton {
+                    if ExtensionsState.editor-kind == 0 && ExtensionsState.editor-id > 0: TextButton {
                         y: 16px;
                         text: "Open in editor";
                         icon: Icons.open-external;
                         clicked => { ExtensionsState.editor-external(); }
                     }
-                    if ExtensionsState.editor-id > 0: TextButton {
+                    if ExtensionsState.editor-kind == 0 && ExtensionsState.editor-id > 0: TextButton {
                         y: 16px;
                         text: "Reload from disk";
                         icon: Icons.reload;
@@ -605,6 +906,16 @@ export component ExtensionsPage inherits Rectangle {
                             text: "Homepage";
                             icon: Icons.open-external;
                             clicked => { ExtensionsState.open-link(ExtensionsState.detail-homepage); }
+                        }
+                        if ExtensionsState.detail-can-update && ExtensionsState.detail-update == "": TonalButton {
+                            text: "Check for update";
+                            icon: Icons.reload;
+                            clicked => { ExtensionsState.check-updates(ExtensionsState.detail-id); }
+                        }
+                        if ExtensionsState.detail-update != "": FilledButton {
+                            text: "Update: " + ExtensionsState.detail-update;
+                            icon: Icons.download;
+                            clicked => { ExtensionsState.install-update(ExtensionsState.detail-id); }
                         }
                         TonalButton {
                             text: "Edit source";
@@ -776,14 +1087,16 @@ export component ExtensionsPage inherits Rectangle {
         VerticalLayout {
             padding: 24px;
             spacing: 14px;
-            Text { text: "Install from URL"; font-size: Theme.headline-sm; color: Theme.on-surface; }
+            Text { text: ExtensionsState.url-dialog-kind == 1 ? "Add a filter list" : "Install from URL"; font-size: Theme.headline-sm; color: Theme.on-surface; }
             Text {
-                text: "Link to a .user.js userscript or .user.css user style. You will see what it can do before anything is installed.";
+                text: ExtensionsState.url-dialog-kind == 1
+                    ? "The https address of an Adblock Plus / uBlock Origin list or a hosts file. It is updated automatically."
+                    : "Link to a .user.js userscript or .user.css user style. You will see what it can do before anything is installed.";
                 wrap: word-wrap;
                 color: Theme.on-surface-variant;
             }
             url-field := TextField {
-                placeholder: "https://greasyfork.org/scripts/…/name.user.js";
+                placeholder: ExtensionsState.url-dialog-kind == 1 ? "https://easylist.to/easylist/easylist.txt" : "https://greasyfork.org/scripts/…/name.user.js";
                 leading-icon: Icons.link;
                 text <=> ExtensionsState.url-input;
                 accepted(t) => { ExtensionsState.install-url(t); }
@@ -872,6 +1185,41 @@ export component ExtensionsPage inherits Rectangle {
                     enabled: !ExtensionsState.install-busy && ExtensionsState.install-name != "";
                     clicked => { ExtensionsState.confirm-install(); }
                 }
+            }
+        }
+    }
+
+    // ---------------- Add an unpacked extension to the container ----------------
+    if ExtensionsState.show-container-add: Dialog {
+        dialog-width: 600px;
+        dialog-height: add-col.preferred-height;
+        dismiss => { if (!ExtensionsState.container-add-busy) { ExtensionsState.container-cancel-add(); } }
+        add-col := VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text { text: "Add to the container?"; font-size: Theme.headline-sm; color: Theme.on-surface; }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: ExtensionsState.container-add-name; font-size: Theme.title-md; font-weight: 600; color: Theme.on-surface; overflow: elide; horizontal-stretch: 1; }
+                Chip { text: ExtensionsState.container-add-version; }
+            }
+            if ExtensionsState.container-add-description != "": Text { text: ExtensionsState.container-add-description; wrap: word-wrap; color: Theme.on-surface; }
+            Text { text: "From " + ExtensionsState.container-add-source; overflow: elide; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+            Divider { }
+            for risk in ExtensionsState.container-add-risks: RiskLine { risk: risk; }
+            Text {
+                text: "Prism copies the folder and loads the copy when the container starts. It runs only in the container, not in Prism's own tabs.";
+                wrap: word-wrap;
+                font-size: Theme.label-md;
+                color: Theme.on-surface-variant;
+            }
+            if ExtensionsState.container-add-error != "": Text { text: ExtensionsState.container-add-error; wrap: word-wrap; color: Theme.error; }
+            if ExtensionsState.container-add-busy: LinearProgress { progress: -1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                TextButton { text: "Cancel"; enabled: !ExtensionsState.container-add-busy; clicked => { ExtensionsState.container-cancel-add(); } }
+                FilledButton { text: "Add"; enabled: !ExtensionsState.container-add-busy; clicked => { ExtensionsState.container-confirm-add(); } }
             }
         }
     }

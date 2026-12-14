@@ -120,6 +120,7 @@ export global SettingsState {
     callback check-updates();
     callback start-update();
     callback open-release-page();
+    callback open-filter-lists();
     callback close();
 }
 
@@ -471,10 +472,19 @@ export component SettingsPage inherits Rectangle {
                             }
                             if SettingsState.matches("ad blocker ads trackers content filter"): SettingRow {
                                 label: "Block ads and trackers";
-                                description: "Blocks known ad/tracker hosts. Script-level filtering applies to newly opened tabs.";
+                                description: "Compiled filter lists block ads and trackers in every tab. Pause it per site in Site Info.";
                                 Switch {
                                     checked <=> SettingsState.adblock;
                                     toggled(v) => { SettingsState.set-bool("adblock_enabled", v); }
+                                }
+                            }
+                            if SettingsState.matches("filter lists easylist subscriptions my filters adblock ublock"): SettingRow {
+                                label: "Filter lists";
+                                description: "Subscriptions (EasyList, EasyPrivacy…), imported lists and your own rules.";
+                                OutlinedButton {
+                                    text: "Manage…";
+                                    icon: Icons.shield;
+                                    clicked => { SettingsState.open-filter-lists(); }
                                 }
                             }
                             if SettingsState.matches("https only secure connections upgrade"): SettingRow {

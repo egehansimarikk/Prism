@@ -138,6 +138,27 @@ impl CompatRuntime {
             RuntimeKind::Flatpak { app_id } => home.join(".var/app").join(app_id).join("data/prism-compat-profile"),
         })
     }
+
+    /// Where Prism keeps the unpacked extensions it loads (inside the Flatpak
+    /// sandbox's data dir for Flatpak runtimes, like the profile).
+    pub fn extensions_dir(&self) -> Option<PathBuf> {
+        let home = dirs::home_dir()?;
+        Some(match &self.kind {
+            RuntimeKind::Native => dirs::data_dir()?.join("prism").join("compat-extensions"),
+            RuntimeKind::Flatpak { app_id } => home.join(".var/app").join(app_id).join("data/prism-compat-extensions"),
+        })
+    }
+
+    /// Google-branded Chrome ignores `--load-extension` since version 137;
+    /// Chromium, Brave, Vivaldi and Edge still honour it.
+    pub fn supports_load_extension(&self) -> bool {
+        let name = match &self.kind {
+            RuntimeKind::Native => self.binary.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            RuntimeKind::Flatpak { app_id } => app_id.clone(),
+        }
+        .to_ascii_lowercase();
+        !(name.contains("google-chrome") || name.contains("com.google.chrome"))
+    }
 }
 
 /// Chromium-family binaries, best Widevine support first (Chrome bundles the
@@ -211,13 +232,31 @@ pub struct HybridRouter {
     rules: RouteRules,
     runtime: Option<CompatRuntime>,
     sessions: HashMap<i32, ContainerSession>,
+    /// Unpacked extensions passed with `--load-extension`.
+    extension_dirs: Vec<PathBuf>,
+    /// The extension set changed while a container ran (Chromium reads its
+    /// flags only when the profile's first process starts).
+    restart_needed: bool,
+    next_utility: i32,
 }
+
+/// Container sessions not tied to a tab (Web Store, `chrome://extensions`)
+/// use ids at and below this.
+pub const UTILITY_BASE: i32 = -1000;
 
 impl HybridRouter {
     pub fn new(config: &Hybrid) -> Self {
         let rules = RouteRules::new(&config.auto_redirect_domains);
         let runtime = detect_runtime_with(config.custom_container_binary.as_deref());
-        Self { config: config.clone(), rules, runtime, sessions: HashMap::new() }
+        Self {
+            config: config.clone(),
+            rules,
+            runtime,
+            sessions: HashMap::new(),
+            extension_dirs: Vec::new(),
+            restart_needed: false,
+            next_utility: UTILITY_BASE,
+        }
     }
 
     /// Apply edited `[hybrid]` settings: rules update live, the runtime is re-resolved.
@@ -256,6 +295,62 @@ impl HybridRouter {
         Ok(profile)
     }
 
+    /// Set the unpacked extensions to load. Returns true when a running
+    /// container must be restarted for the change to apply.
+    pub fn set_extension_dirs(&mut self, dirs: Vec<PathBuf>) -> bool {
+        if dirs == self.extension_dirs {
+            return false;
+        }
+        self.extension_dirs = dirs;
+        self.restart_needed = !self.sessions.is_empty();
+        self.restart_needed
+    }
+
+    pub fn restart_needed(&self) -> bool {
+        self.restart_needed && !self.sessions.is_empty()
+    }
+
+    /// The common command line: profile, first-run flags, extensions.
+    fn command(&self, runtime: &CompatRuntime) -> Result<Command> {
+        let profile = runtime.profile_dir().ok_or_else(|| anyhow!("cannot resolve home directory"))?;
+        ensure_private_dir(&profile)?;
+        let mut cmd = Command::new(&runtime.binary);
+        cmd.arg(format!("--user-data-dir={}", profile.display())).args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--class=PrismCompat",
+            "--ozone-platform-hint=auto",
+        ]);
+        let dirs: Vec<String> = self.extension_dirs.iter().filter(|d| d.is_dir()).map(|d| d.display().to_string()).collect();
+        if !dirs.is_empty() && runtime.supports_load_extension() {
+            cmd.arg(format!("--load-extension={}", dirs.join(",")));
+        }
+        cmd.args(&self.config.extra_args)
+            // Prism forces GDK onto X11 for itself (see main.rs); the container should
+            // pick the native session backend instead.
+            .env_remove("GDK_BACKEND")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(cmd)
+    }
+
+    /// Open `url` (e.g. `chrome://extensions` or the Chrome Web Store) in a
+    /// normal container window that is not tied to a tab.
+    pub fn open_utility(&mut self, url: &str) -> Result<()> {
+        let runtime = self
+            .runtime
+            .clone()
+            .ok_or_else(|| anyhow!("No Chromium-based browser found. Install one from the dependency setup."))?;
+        let mut cmd = self.command(&runtime)?;
+        cmd.arg(url);
+        let child = cmd.spawn().with_context(|| format!("failed to start {}", runtime.binary.display()))?;
+        let id = self.next_utility;
+        self.next_utility -= 1;
+        self.sessions.insert(id, ContainerSession { child: Some(child), started: Instant::now() });
+        Ok(())
+    }
+
     pub fn is_active(&self, tab_id: i32) -> bool {
         self.sessions.contains_key(&tab_id)
     }
@@ -274,25 +369,8 @@ impl HybridRouter {
             .runtime
             .clone()
             .ok_or_else(|| anyhow!("No Chromium-based browser found. Install one from the dependency setup."))?;
-        let profile = runtime.profile_dir().ok_or_else(|| anyhow!("cannot resolve home directory"))?;
-        ensure_private_dir(&profile)?;
-
-        let mut cmd = Command::new(&runtime.binary);
-        cmd.arg(format!("--app={}", parsed.as_str()))
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .args([
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--class=PrismCompat",
-                "--ozone-platform-hint=auto",
-            ])
-            .args(&self.config.extra_args)
-            // Prism forces GDK onto X11 for itself (see main.rs); the container should
-            // pick the native session backend instead.
-            .env_remove("GDK_BACKEND")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let mut cmd = self.command(&runtime)?;
+        cmd.arg(format!("--app={}", parsed.as_str()));
         let child = cmd
             .spawn()
             .with_context(|| format!("failed to start {}", runtime.binary.display()))?;
@@ -319,6 +397,7 @@ impl HybridRouter {
         for id in ids {
             self.close(id);
         }
+        self.restart_needed = false;
     }
 
     /// Reap exited processes. Returns tab ids whose container session ended.
@@ -440,6 +519,18 @@ impl DetectorMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_extension_capability() {
+        let native = |b: &str| CompatRuntime { binary: PathBuf::from(b), kind: RuntimeKind::Native };
+        assert!(!native("/usr/bin/google-chrome-stable").supports_load_extension());
+        assert!(native("/usr/bin/chromium").supports_load_extension());
+        assert!(native("/usr/bin/brave-browser").supports_load_extension());
+        let flatpak = |id: &str| CompatRuntime { binary: PathBuf::from("/x"), kind: RuntimeKind::Flatpak { app_id: id.into() } };
+        assert!(!flatpak("com.google.Chrome").supports_load_extension());
+        assert!(flatpak("org.chromium.Chromium").supports_load_extension());
+        assert!(flatpak("org.chromium.Chromium").extensions_dir().unwrap().ends_with(".var/app/org.chromium.Chromium/data/prism-compat-extensions"));
+    }
 
     #[test]
     fn rule_matching() {

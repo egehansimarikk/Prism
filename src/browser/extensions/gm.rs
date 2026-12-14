@@ -306,8 +306,26 @@ function GM_openInTab(url, options) {
 }
 function GM_getResourceText(name) { var r = __prismRes[name]; return r ? new TextDecoder().decode(__prismB64ToBytes(r[1])) : null; }
 function GM_getResourceURL(name) { var r = __prismRes[name]; return r ? "data:" + r[0] + ";base64," + r[1] : null; }
-function GM_registerMenuCommand(caption, fn) { return ++__prismMenuId; }
-function GM_unregisterMenuCommand(id) {}
+var __prismMenus = {};
+function GM_registerMenuCommand(caption, fn, opts) {
+  var id = opts && typeof opts === "object" && opts.id != null ? String(opts.id) : String(++__prismMenuId);
+  if (typeof fn !== "function") return id;
+  __prismMenus[id] = fn;
+  // Site Info lists the commands of the top document (the one it runs them in).
+  if (__prismHandler && window.top === window) __prismCall({ op: "menu", id: id, caption: String(caption) }).catch(function () {});
+  return id;
+}
+function GM_unregisterMenuCommand(id) {
+  delete __prismMenus[String(id)];
+  if (__prismHandler && window.top === window) __prismCall({ op: "menu", id: String(id), caption: null }).catch(function () {});
+}
+if (__ISOLATED__) {
+  // Called by Prism (Site Info) in this script's world only.
+  window.__prismRunMenu = function (id) {
+    var f = __prismMenus[String(id)];
+    if (f) { try { f(new MouseEvent("click")); } catch (e) { console.error("[" + __prismName + "] menu command:", e); } }
+  };
+}
 function GM_notification(details, title) {
   var text = typeof details === "object" && details ? details.text : details;
   console.info("[" + __prismName + "] notification:", title || "", text || "");
@@ -367,6 +385,12 @@ pub enum GmRequest {
     Xhr(XhrRequest),
     Abort { id: u64 },
     OpenTab { url: String },
+    /// `GM_registerMenuCommand` (caption) / `GM_unregisterMenuCommand` (no caption).
+    Menu {
+        id: String,
+        #[serde(default)]
+        caption: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -706,6 +730,11 @@ mod tests {
         let GmRequest::Xhr(x) = x else { panic!("not an xhr") };
         assert_eq!((x.id, x.method.as_str(), x.body.unwrap().text.as_deref()), (3, "POST", Some("hi")));
         assert_eq!(parse_request(r#"{"op":"abort","id":3}"#).unwrap(), GmRequest::Abort { id: 3 });
+        assert_eq!(
+            parse_request(r#"{"op":"menu","id":"2","caption":"Settings"}"#).unwrap(),
+            GmRequest::Menu { id: "2".into(), caption: Some("Settings".into()) }
+        );
+        assert_eq!(parse_request(r#"{"op":"menu","id":"2","caption":null}"#).unwrap(), GmRequest::Menu { id: "2".into(), caption: None });
         assert!(parse_request(r#"{"op":"format_disk"}"#).is_err());
         assert!(parse_request("not json").is_err());
         assert!(header_allowed("X-Requested-With") && !header_allowed("Cookie") && !header_allowed("sec-fetch-mode"));

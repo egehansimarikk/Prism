@@ -122,6 +122,19 @@ pub struct EngineFlags {
     pub prompt_handoff: Cell<bool>,
     /// Turn `*.user.js` / `*.user.css` navigations into install requests.
     pub intercept_user_content: Cell<bool>,
+    /// The built-in filter list is compiled: new tabs skip the JS fallback filter.
+    pub compiled_filters: Cell<bool>,
+    /// Sites where the user paused blocking (filter lists are not attached).
+    pub paused_hosts: RefCell<Vec<String>>,
+}
+
+impl EngineFlags {
+    /// Is blocking paused for the page at `url` (its host or a parent domain)?
+    pub fn filters_paused_for(&self, url: &str) -> bool {
+        let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else { return false };
+        let host = host.trim_start_matches("www.");
+        self.paused_hosts.borrow().iter().any(|p| host == p || host.ends_with(&format!(".{p}")))
+    }
 }
 
 pub struct Tab {
@@ -357,10 +370,10 @@ pub struct Engine {
 }
 
 /// Add the current user content to a tab; GM requests go onto the event queue.
-fn attach_user_content(content: &UserContent, events: &EventQueue, tab: i32, webview: &WebView) -> Option<AttachedContent> {
+fn attach_user_content(content: &UserContent, events: &EventQueue, tab: i32, webview: &WebView, filters_on: bool) -> Option<AttachedContent> {
     let manager = webview.webview().user_content_manager()?;
     let q = events.clone();
-    Some(content.attach(&manager, move |ext_id, body, reply| {
+    Some(content.attach(&manager, filters_on, move |ext_id, body, reply| {
         q.borrow_mut().push_back(EngineEvent::Extension { tab, ext_id, body, reply });
     }))
 }
@@ -458,7 +471,8 @@ impl Engine {
             .with_initialization_script(DETECTOR_SCRIPT)
             .with_initialization_script(scripts::shortcuts(&token))
             .with_initialization_script_for_main_only(scripts::find(&token), true);
-        if flags.adblock.get() {
+        // The compiled built-in list replaces this script (and blocks more).
+        if flags.adblock.get() && !flags.compiled_filters.get() {
             builder = builder.with_initialization_script(content_filter::script());
         }
         if do_not_track {
@@ -566,7 +580,8 @@ impl Engine {
             x11.clear_background(xid);
         }
         self.apply_settings(&webview);
-        let attached = attach_user_content(&self.user_content, &self.events, id, &webview);
+        let filters_on = !initial_url.as_deref().is_some_and(|u| self.flags.filters_paused_for(u));
+        let attached = attach_user_content(&self.user_content, &self.events, id, &webview, filters_on);
         if let (true, Some(u)) = (defer_load, &initial_url) {
             webview.load_url(u).map_err(|e| anyhow!("load failed: {e}"))?;
         }
@@ -980,11 +995,28 @@ impl Engine {
                 continue;
             }
             let Some(manager) = tab.webview.webview().user_content_manager() else { continue };
+            let filters_on = tab.attached.as_ref().is_none_or(AttachedContent::filters_on);
             if let Some(old) = tab.attached.take() {
                 old.detach(&manager);
             }
-            tab.attached = attach_user_content(&self.user_content, &self.events, tab.id, &tab.webview);
+            tab.attached = attach_user_content(&self.user_content, &self.events, tab.id, &tab.webview, filters_on);
         }
+    }
+
+    /// Attach or remove the filter lists of tab `id` (blocking paused for its site).
+    pub fn set_filters_paused(&mut self, id: i32, paused: bool) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+        let Some(manager) = tab.webview.webview().user_content_manager() else { return };
+        if let Some(attached) = tab.attached.as_mut() {
+            attached.set_filters_on(&manager, !paused);
+        }
+    }
+
+    /// Run `script` in the main frame of tab `id`, in script world `world`
+    /// (a userscript's isolated world for its menu commands).
+    pub fn run_in_world(&self, id: i32, world: &str, script: &str) {
+        let Some(tab) = self.tab(id) else { return };
+        tab.webview.webview().evaluate_javascript(script, Some(world), None, None::<&gtk::gio::Cancellable>, |_| {});
     }
 
     /// Reload tab `id` (e.g. so changed userscripts run).
@@ -1129,6 +1161,10 @@ pub mod content_filter {
         "yieldmo.com",
     ];
 
+    /// Common ad slots, hidden by the built-in list (and by this script's fallback).
+    pub const HIDE_SELECTORS: &str =
+        "ins.adsbygoogle,[id^='google_ads_iframe'],[id^='div-gpt-ad'],.adsbygoogle,.ad-slot,[data-ad-slot],iframe[src*='doubleclick.net']";
+
     pub fn is_blocked(url: &str) -> bool {
         let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else {
             return false;
@@ -1138,7 +1174,8 @@ pub mod content_filter {
 
     pub fn script() -> String {
         let hosts = serde_json::to_string(BLOCKED_HOSTS).expect("static list serialises");
-        SCRIPT_TEMPLATE.replace("__PRISM_HOSTS__", &hosts)
+        let hide = serde_json::to_string(HIDE_SELECTORS).expect("static string serialises");
+        crate::browser::scripts::fill(SCRIPT_TEMPLATE, &[("__PRISM_HOSTS__", &hosts), ("__PRISM_HIDE__", &hide)])
     }
 
     const SCRIPT_TEMPLATE: &str = r#"
@@ -1186,7 +1223,7 @@ pub mod content_filter {
     if ((n === "src" || n === "href") && /^(SCRIPT|IFRAME|IMG|LINK)$/.test(this.tagName) && blocked(v)) return;
     return sa.apply(this, arguments);
   };
-  var css = "ins.adsbygoogle,[id^='google_ads_iframe'],[id^='div-gpt-ad'],.adsbygoogle,.ad-slot,[data-ad-slot],iframe[src*='doubleclick.net']{display:none!important}";
+  var css = __PRISM_HIDE__ + "{display:none!important}";
   function inject() {
     var s = document.createElement("style");
     s.textContent = css;

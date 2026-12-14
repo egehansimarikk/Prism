@@ -95,6 +95,8 @@ pub fn wire(ui: &AppWindow, popover: &PopoverWindow) {
     popover.on_suggestion_chosen(|i| with_app(|app| app.suggestion_chosen(i)));
     popover.on_site_permission_changed(|key, value| with_app(|app| app.site_permission_changed(&key, value)));
     popover.on_clear_site_data(|| with_app(|app| app.clear_site_data()));
+    popover.on_site_blocking_changed(|on| with_app(|app| app.site_blocking_changed(on)));
+    popover.on_site_run_command(|ext, cmd| with_app(|app| app.site_run_command(ext, &cmd)));
 
     // ---- Downloads (popover window and Library page: one global per window) ----
     wire_downloads(ui, &ui.global::<DownloadsState>());
@@ -136,6 +138,15 @@ pub fn wire(ui: &AppWindow, popover: &PopoverWindow) {
     settings.on_check_updates(|| with_app(|app| app.start_update_check()));
     settings.on_start_update(|| with_app(|app| app.start_update()));
     settings.on_open_release_page(|| with_app(|app| app.open_release_page()));
+    {
+        let weak = ui.as_weak();
+        settings.on_open_filter_lists(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<ExtensionsState>().set_section(2);
+                with_app(|app| app.open_extensions(&ui));
+            }
+        });
+    }
     {
         let weak = ui.as_weak();
         settings.on_close(move || {
@@ -183,6 +194,34 @@ fn wire_extensions(ui: &AppWindow) {
     ext.on_ask_remove(|id| with_app(|app| app.extensions_ask_remove(id)));
     ext.on_confirm_remove(|| with_app(|app| app.extensions_confirm_remove()));
     ext.on_open_link(|url| with_app(|app| app.extensions_open_link(&url)));
+    ext.on_check_updates(|id| with_app(|app| app.extensions_check_updates((id >= 0).then_some(id as i64))));
+    ext.on_install_update(|id| with_app(|app| app.extensions_install_update(id)));
+
+    // Filter lists
+    ext.on_set_filters_enabled(|on| with_app(|app| app.set_adblock(on)));
+    ext.on_filter_toggle(|id, on| with_app(|app| app.filter_toggle(id, on)));
+    ext.on_filter_update(|id| with_app(|app| app.filter_update(id as i64)));
+    ext.on_filter_update_all(|| with_app(|app| app.filter_update_all()));
+    ext.on_filter_remove(|id| with_app(|app| app.filter_remove(id)));
+    {
+        let weak = ui.as_weak();
+        ext.on_filter_edit(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                with_app(|app| app.filter_edit(&ui, id));
+            }
+        });
+    }
+    ext.on_filter_add_preset(|name| with_app(|app| app.filter_add_preset(&name)));
+    ext.on_filter_import_file(|| with_app(|app| app.filter_import_file()));
+
+    // Container extensions
+    ext.on_container_open(|which| with_app(|app| app.container_open(&which)));
+    ext.on_container_load_unpacked(|| with_app(|app| app.container_load_unpacked()));
+    ext.on_container_confirm_add(|| with_app(|app| app.container_confirm_add()));
+    ext.on_container_cancel_add(|| with_app(|app| app.container_cancel_add()));
+    ext.on_container_toggle(|id, on| with_app(|app| app.container_toggle(id, on)));
+    ext.on_container_remove(|id| with_app(|app| app.container_remove(id)));
+    ext.on_container_restart(|| with_app(|app| app.container_restart()));
 }
 
 fn wire_downloads(ui: &AppWindow, downloads: &DownloadsState) {

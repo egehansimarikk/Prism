@@ -41,6 +41,9 @@ struct PendingInstall {
     preview: Preview,
 }
 
+/// A registered menu command: `(ext id, command id, caption)`.
+type MenuCommand = (i64, String, String);
+
 /// Extensions state owned by [`App`].
 pub(super) struct ExtensionsCtl {
     pub(super) store: RefCell<ExtensionStore>,
@@ -57,6 +60,11 @@ pub(super) struct ExtensionsCtl {
     editor_kind: Cell<Kind>,
     editor_saved: RefCell<String>,
     editor_discard_armed: Cell<bool>,
+    /// `GM_registerMenuCommand`s of each tab's page.
+    menus: RefCell<HashMap<i32, Vec<MenuCommand>>>,
+    /// Newer versions found by "Check for updates": ext id → version.
+    updates: RefCell<HashMap<i64, String>>,
+    checking_updates: Cell<bool>,
 }
 
 impl ExtensionsCtl {
@@ -74,6 +82,9 @@ impl ExtensionsCtl {
             editor_kind: Cell::new(Kind::Script),
             editor_saved: RefCell::new(String::new()),
             editor_discard_armed: Cell::new(false),
+            menus: RefCell::new(HashMap::new()),
+            updates: RefCell::new(HashMap::new()),
+            checking_updates: Cell::new(false),
         }
     }
 
@@ -146,6 +157,11 @@ fn kb(bytes: usize) -> String {
 }
 
 impl App {
+    /// The anonymous download client (sources, `@require`s, filter lists).
+    pub(super) fn ext_fetch_client(&self) -> Option<reqwest::Client> {
+        self.ext.fetch_client()
+    }
+
     // ---------------- Compiling what runs ----------------
 
     /// Recompile every enabled item and re-attach it to the open tabs.
@@ -182,6 +198,8 @@ impl App {
         state.set_status(SharedString::new());
         state.set_confirm_remove_id(-1);
         self.refresh_extensions();
+        self.refresh_filters();
+        self.refresh_container();
         ui.set_show_extensions(true);
     }
 
@@ -199,31 +217,35 @@ impl App {
     pub(super) fn refresh_extensions(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let state = ui.global::<ExtensionsState>();
-        let store = self.ext.store.borrow();
-        let rows = |kind: Kind| -> Vec<ExtensionRow> {
-            store
-                .items
-                .iter()
-                .filter(|e| e.kind == kind)
-                .map(|e| ExtensionRow {
-                    id: e.id as i32,
-                    name: s(e.meta.display_name()),
-                    version: s(if e.meta.version.is_empty() { String::new() } else { format!("v{}", e.meta.version) }),
-                    description: s(&e.meta.description),
-                    sites: s(e.site_summary()),
-                    initial: s(e.meta.display_name().chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or("?".into())),
-                    enabled: e.enabled,
-                    world: s(match e.kind {
-                        Kind::Style => "",
-                        Kind::Script if e.isolated() => "Isolated",
-                        Kind::Script => "Page",
-                    }),
-                    error: s(e.error.as_deref().unwrap_or_default()),
-                })
-                .collect()
+        let (scripts, styles) = {
+            let store = self.ext.store.borrow();
+            let rows = |kind: Kind| -> Vec<ExtensionRow> {
+                store
+                    .items
+                    .iter()
+                    .filter(|e| e.kind == kind)
+                    .map(|e| ExtensionRow {
+                        id: e.id as i32,
+                        name: s(e.meta.display_name()),
+                        version: s(if e.meta.version.is_empty() { String::new() } else { format!("v{}", e.meta.version) }),
+                        description: s(&e.meta.description),
+                        sites: s(e.site_summary()),
+                        initial: s(e.meta.display_name().chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or("?".into())),
+                        enabled: e.enabled,
+                        world: s(match e.kind {
+                            Kind::Style => "",
+                            Kind::Script if e.isolated() => "Isolated",
+                            Kind::Script => "Page",
+                        }),
+                        error: s(e.error.as_deref().unwrap_or_default()),
+                        update: s(self.ext.updates.borrow().get(&e.id).map(|v| format!("v{v} available")).unwrap_or_default()),
+                    })
+                    .collect()
+            };
+            (rows(Kind::Script), rows(Kind::Style))
         };
-        state.set_scripts(ModelRc::new(VecModel::from(rows(Kind::Script))));
-        state.set_styles(ModelRc::new(VecModel::from(rows(Kind::Style))));
+        state.set_scripts(ModelRc::new(VecModel::from(scripts)));
+        state.set_styles(ModelRc::new(VecModel::from(styles)));
         let config = self.config.borrow();
         state.set_scripts_enabled(config.extensions.userscripts_enabled);
         state.set_styles_enabled(config.extensions.userstyles_enabled);
@@ -344,6 +366,18 @@ impl App {
     pub(super) fn extensions_install_url(&self, input: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
         let state = ui.global::<ExtensionsState>();
+        // The same dialog adds filter-list subscriptions.
+        if state.get_url_dialog_kind() == 1 && state.get_show_url_dialog() {
+            match self.filter_add_url(input) {
+                Ok(()) => {
+                    state.set_show_url_dialog(false);
+                    state.set_url_dialog_kind(0);
+                }
+                Err(err) => state.set_url_error(err.into()),
+            }
+            return;
+        }
+        state.set_url_dialog_kind(0);
         let text = input.trim().to_string();
         let parsed = url::Url::parse(&text).ok().filter(|u| matches!(u.scheme(), "http" | "https" | "file"));
         let Some(parsed) = parsed else {
@@ -553,6 +587,7 @@ impl App {
         let state = ui.global::<ExtensionsState>();
         *self.ext.editor_saved.borrow_mut() = text.to_string();
         self.ext.editor_discard_armed.set(false);
+        state.set_editor_kind(0);
         state.set_editor_text(text.into());
         state.set_editor_title(title.into());
         state.set_editor_status(status.into());
@@ -575,6 +610,12 @@ impl App {
         let state = ui.global::<ExtensionsState>();
         let id = state.get_editor_id();
         if id < 0 || state.get_editor_busy() {
+            return;
+        }
+        if state.get_editor_kind() == 1 {
+            *self.ext.editor_saved.borrow_mut() = state.get_editor_text().to_string();
+            self.ext.editor_discard_armed.set(false);
+            self.filter_save_editor(&ui);
             return;
         }
         let text = state.get_editor_text().to_string();
@@ -663,7 +704,15 @@ impl App {
             return;
         }
         state.set_editor_id(-1);
+        state.set_editor_kind(0);
         state.set_editor_text(SharedString::new());
+        self.ext.editor_discard_armed.set(false);
+        self.filters.editing.set(None);
+    }
+
+    /// The editor opened on `text` (a filter list): the unsaved-changes check starts here.
+    pub(super) fn editor_opened(&self, text: &str) {
+        *self.ext.editor_saved.borrow_mut() = text.to_string();
         self.ext.editor_discard_armed.set(false);
     }
 
@@ -737,6 +786,8 @@ impl App {
         let homepage = if is_web(&m.homepage) { m.homepage.clone() } else { String::new() };
         state.set_detail_homepage(homepage.into());
         state.set_detail_source_url(s(&ext.source_url));
+        state.set_detail_can_update(store::update_sources(ext).is_some());
+        state.set_detail_update(s(self.ext.updates.borrow().get(&ext.id).map(|v| format!("v{v} is available")).unwrap_or_default()));
         state.set_detail_file(store.source_path(ext).display().to_string().into());
 
         let mut sites: Vec<String> = match ext.kind {
@@ -999,6 +1050,22 @@ impl App {
                 }
                 reply.send(&gm::ok_reply());
             }
+            GmRequest::Menu { id, caption } => {
+                if !meta.has_grant("GM_registerMenuCommand") {
+                    reply.send(&denied("GM_registerMenuCommand"));
+                    return;
+                }
+                let mut menus = self.ext.menus.borrow_mut();
+                let list = menus.entry(tab).or_default();
+                list.retain(|(e, i, _)| !(*e == ext_id && *i == id));
+                if let Some(caption) = caption {
+                    // A page cannot flood Site Info.
+                    if list.iter().filter(|(e, _, _)| *e == ext_id).count() < 50 {
+                        list.push((ext_id, id, caption.chars().take(120).collect()));
+                    }
+                }
+                reply.send(&gm::ok_reply());
+            }
             GmRequest::OpenTab { url } => {
                 if !meta.has_grant("GM_openInTab") {
                     reply.send(&denied("GM_openInTab"));
@@ -1086,8 +1153,128 @@ impl App {
         xhr.reply.send(&json);
     }
 
+    /// A new page started loading in `tab`: its menu commands are gone.
+    pub(super) fn menus_page_changed(&self, tab: i32) {
+        self.ext.menus.borrow_mut().remove(&tab);
+    }
+
+    /// Site Info: the userscripts that run on `url` and their menu commands.
+    pub(super) fn site_scripts(&self, tab: i32, url: &str) -> Vec<crate::SiteScript> {
+        if !self.config.borrow().extensions.userscripts_enabled || !is_web(url) {
+            return Vec::new();
+        }
+        let store = self.ext.store.borrow();
+        let menus = self.ext.menus.borrow();
+        let mut rows = Vec::new();
+        for ext in store.items.iter().filter(|e| e.kind == Kind::Script && e.enabled && e.error.is_none()) {
+            if !crate::browser::extensions::matcher::compile(&ext.rules()).matches(url) {
+                continue;
+            }
+            rows.push(crate::SiteScript { ext_id: ext.id as i32, title: s(ext.meta.display_name()), command_id: SharedString::new(), is_command: false });
+            for (_, id, caption) in menus.get(&tab).into_iter().flatten().filter(|(e, _, _)| *e == ext.id) {
+                rows.push(crate::SiteScript { ext_id: ext.id as i32, title: s(caption), command_id: s(id), is_command: true });
+            }
+        }
+        rows
+    }
+
+    /// Run a `GM_registerMenuCommand` callback in its script's world.
+    pub(super) fn run_menu_command(&self, tab: i32, ext_id: i64, command: &str) {
+        let known = self.ext.menus.borrow().get(&tab).is_some_and(|l| l.iter().any(|(e, i, _)| *e == ext_id && i == command));
+        if !known {
+            return;
+        }
+        let (world, _) = crate::browser::extensions::world_names(ext_id);
+        let id = serde_json::to_string(command).unwrap_or_default();
+        self.engine.borrow().run_in_world(tab, &world, &format!("window.__prismRunMenu && window.__prismRunMenu({id})"));
+    }
+
+    // ---------------- Updates ----------------
+
+    /// Check `only` (or every item with an update address) for a newer version.
+    pub(super) fn extensions_check_updates(&self, only: Option<i64>) {
+        if self.ext.checking_updates.get() {
+            return;
+        }
+        let targets: Vec<(i64, String, String, String)> = self
+            .ext
+            .store
+            .borrow()
+            .items
+            .iter()
+            .filter(|e| only.is_none_or(|id| id == e.id))
+            .filter_map(|e| store::update_sources(e).map(|(check, _)| (e.id, e.meta.display_name().to_string(), e.meta.version.clone(), check)))
+            .collect();
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<ExtensionsState>();
+        let say = |text: String| if only.is_some() { state.set_detail_status(text.into()) } else { state.set_status(text.into()) };
+        if targets.is_empty() {
+            say("No installed item has an update address.".into());
+            return;
+        }
+        let Some(client) = self.ext.fetch_client() else { return };
+        self.ext.checking_updates.set(true);
+        say(format!("Checking {} item{} for updates…", targets.len(), if targets.len() == 1 { "" } else { "s" }));
+        self.rt.spawn(async move {
+            let mut found = Vec::new();
+            let mut failed = Vec::new();
+            for (id, name, current, url) in targets {
+                let latest = store::fetch(&client, &url, MAX_SOURCE_BYTES, false)
+                    .await
+                    .and_then(|(bytes, _)| meta::parse(&String::from_utf8_lossy(&bytes)).map(|m| m.version));
+                match latest {
+                    Ok(v) if store::version_newer(&v, &current) => found.push((id, name, v)),
+                    Ok(_) => {}
+                    Err(err) => failed.push(format!("{name}: {err}")),
+                }
+            }
+            post(move |app, ui| app.updates_checked(ui, only, found, failed));
+        });
+    }
+
+    fn updates_checked(&self, ui: &AppWindow, only: Option<i64>, found: Vec<(i64, String, String)>, failed: Vec<String>) {
+        self.ext.checking_updates.set(false);
+        let state = ui.global::<ExtensionsState>();
+        {
+            let mut updates = self.ext.updates.borrow_mut();
+            if only.is_none() {
+                updates.clear();
+            }
+            for (id, _, v) in &found {
+                updates.insert(*id, v.clone());
+            }
+        }
+        let mut text = match found.len() {
+            0 => "Everything is up to date.".to_string(),
+            1 => format!("{} v{} is available.", found[0].1, found[0].2),
+            n => format!("{n} updates are available."),
+        };
+        if !failed.is_empty() {
+            text.push_str(&format!(" Could not check: {}.", failed.join("; ")));
+        }
+        if only.is_some() {
+            state.set_detail_status(text.into());
+            self.populate_detail(ui);
+        } else {
+            state.set_status(text.into());
+        }
+        self.refresh_extensions();
+    }
+
+    /// Download the new version and show it in the install dialog (as an update).
+    pub(super) fn extensions_install_update(&self, id: i32) {
+        let download = self.ext.store.borrow().get(id as i64).and_then(store::update_sources).map(|(_, d)| d);
+        let Some(url) = download else { return };
+        self.ext.updates.borrow_mut().remove(&(id as i64));
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<ExtensionsState>().set_detail_id(-1);
+        }
+        self.extensions_install_url(&url);
+    }
+
     /// A tab closed: its requests are abandoned (their replies answer with an error).
     pub(super) fn gm_tab_closed(&self, tab: i32) {
+        self.menus_page_changed(tab);
         let keys: Vec<u64> = self.ext.xhrs.borrow().iter().filter(|(_, x)| x.tab == tab).map(|(k, _)| *k).collect();
         for key in keys {
             if let Some(xhr) = self.ext.xhrs.borrow_mut().remove(&key) {
@@ -1103,6 +1290,10 @@ impl App {
         let state = ui.global::<ExtensionsState>();
         if state.get_confirm_remove_id() >= 0 {
             state.set_confirm_remove_id(-1);
+        } else if state.get_show_container_add() {
+            if !state.get_container_add_busy() {
+                self.container_cancel_add();
+            }
         } else if state.get_show_install() {
             if !state.get_install_busy() {
                 self.cancel_install();

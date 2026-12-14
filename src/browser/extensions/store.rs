@@ -655,6 +655,59 @@ pub fn risks(meta: &Meta, source: &str, previous: Option<(&Meta, &str)>) -> Vec<
         .collect()
 }
 
+/// Is `new` a later version than `old`? Lenient, like the userscript
+/// managers: numeric parts compare as numbers (`1.10 > 1.9`), a missing part
+/// is 0, and text after a number (`1.2b`) sorts before the plain number.
+pub fn version_newer(new: &str, old: &str) -> bool {
+    fn parts(v: &str) -> Vec<(u64, String)> {
+        v.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['.', '-', '+', '_'])
+            .map(|p| {
+                let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
+                (digits.parse().unwrap_or(0), p[digits.len()..].to_string())
+            })
+            .collect()
+    }
+    let (a, b) = (parts(new), parts(old));
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).cloned().unwrap_or_default();
+        let y = b.get(i).cloned().unwrap_or_default();
+        if x.0 != y.0 {
+            return x.0 > y.0;
+        }
+        // "" (a release) is newer than any suffix ("b", "rc1").
+        match (x.1.is_empty(), y.1.is_empty()) {
+            (true, false) => return true,
+            (false, true) => return false,
+            _ if x.1 != y.1 => return x.1 > y.1,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn web_url(url: &str) -> Option<String> {
+    let u = url::Url::parse(url.trim()).ok()?;
+    matches!(u.scheme(), "http" | "https").then(|| u.to_string())
+}
+
+/// `(where to read the latest version, where to download it)` for an item.
+/// `@updateURL` may be a `.meta.js` (metadata only); the code comes from
+/// `@downloadURL`, else an `@updateURL` that is a full source, else the
+/// address it was installed from.
+pub fn update_sources(ext: &Extension) -> Option<(String, String)> {
+    let is_source = |u: &str| {
+        let path = u.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+        path.ends_with(".user.js") || path.ends_with(".user.css")
+    };
+    let update = web_url(&ext.meta.update_url);
+    let download = web_url(&ext.meta.download_url)
+        .or_else(|| update.clone().filter(|u| is_source(u)))
+        .or_else(|| web_url(&ext.source_url).filter(|u| is_source(u)))?;
+    Some((update.unwrap_or_else(|| download.clone()), download))
+}
+
 /// The editor's starting point for a new item.
 pub fn template(kind: Kind, host: Option<&str>) -> String {
     let host = host.filter(|h| !h.is_empty()).unwrap_or("example.com");
@@ -753,6 +806,19 @@ pub async fn fetch_assets(client: reqwest::Client, requires: Vec<String>, resour
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_compare_leniently() {
+        assert!(version_newer("1.10", "1.9"));
+        assert!(version_newer("2", "1.9.9"));
+        assert!(version_newer("1.2.1", "1.2"));
+        assert!(!version_newer("1.2", "1.2.0"));
+        assert!(version_newer("1.2", "1.2b"));
+        assert!(!version_newer("1.2b", "1.2"));
+        assert!(version_newer("v3.2.3", "3.2.2"));
+        assert!(version_newer("2024.05.01", "2023.12.31"));
+        assert!(!version_newer("1.0", "1.0"));
+    }
 
     const SCRIPT: &str = "// ==UserScript==\n// @name Counter\n// @namespace t\n// @version 1\n// @match https://a.test/*\n\
                           // @grant GM_getValue\n// @grant GM_setValue\n// @require https://cdn.test/lib.js\n// ==/UserScript==\nlib();\n";

@@ -285,9 +285,8 @@ pub fn compile(rules: &Rules) -> Compiled {
 }
 
 impl Compiled {
-    /// Does the script run on `url`? Mirrors the page-side guard; checked by
-    /// the tests (Phase 5's Site Info list will use it).
-    #[cfg(test)]
+    /// Does the script run on `url`? Mirrors the WebKit patterns plus the
+    /// page-side guard (Site Info lists the scripts of the page with it).
     pub fn matches(&self, url: &str) -> bool {
         let lower = url.to_ascii_lowercase();
         if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")) {

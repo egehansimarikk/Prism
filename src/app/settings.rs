@@ -113,10 +113,7 @@ impl App {
             "show_home_button" => self.update_config(|c| c.general.show_home_button = value),
             "show_bookmarks_bar" => self.update_config(|c| c.general.show_bookmarks_bar = value),
             "compact_tabs" => self.update_config(|c| c.appearance.compact_tabs = value),
-            "adblock_enabled" => {
-                self.update_config(|c| c.privacy.adblock_enabled = value);
-                self.flags.adblock.set(value && !self.no_content_filter);
-            }
+            "adblock_enabled" => self.set_adblock(value),
             "https_only" => {
                 self.update_config(|c| c.privacy.https_only = value);
                 self.flags.https_only.set(value);

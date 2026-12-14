@@ -8,6 +8,8 @@
 //! [`AttachedContent`] records exactly what was added to a tab and removes
 //! only that — never `remove_all_scripts`, which would also drop wry's.
 
+pub mod container;
+pub mod filters;
 pub mod gm;
 pub mod matcher;
 pub mod meta;
@@ -53,12 +55,14 @@ pub fn world_names(id: i64) -> (String, String) {
     (format!("prism-us-{id}"), format!("prismus{id}"))
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Built {
     scripts: Vec<UserScript>,
     sheets: Vec<UserStyleSheet>,
     /// `(extension id, handler name, world name)`.
     handlers: Vec<(i64, String, String)>,
+    /// Compiled filter lists (Layer 2), in list order.
+    filters: Vec<filters::ContentFilter>,
 }
 
 #[derive(Default)]
@@ -101,8 +105,22 @@ impl UserContent {
             }
         }
         let mut inner = self.0.borrow_mut();
+        built.filters = inner.built.filters.clone();
         inner.generation += 1;
         inner.built = Rc::new(built);
+    }
+
+    /// Replace the compiled filter lists (scripts and styles stay).
+    pub fn set_filters(&self, filters: Vec<filters::ContentFilter>) {
+        let mut inner = self.0.borrow_mut();
+        let mut built = (*inner.built).clone();
+        built.filters = filters;
+        inner.generation += 1;
+        inner.built = Rc::new(built);
+    }
+
+    pub fn filter_count(&self) -> usize {
+        self.0.borrow().built.filters.len()
     }
 
     pub fn generation(&self) -> u64 {
@@ -111,12 +129,18 @@ impl UserContent {
 
     pub fn is_empty(&self) -> bool {
         let inner = self.0.borrow();
-        inner.built.scripts.is_empty() && inner.built.sheets.is_empty()
+        inner.built.scripts.is_empty() && inner.built.sheets.is_empty() && inner.built.filters.is_empty()
     }
 
     /// Add everything to a tab's content manager. `on_message(ext_id, body, reply)`
-    /// is called for each message an isolated-world script posts.
-    pub fn attach(&self, manager: &UserContentManager, on_message: impl Fn(i64, String, GmReply) + Clone + 'static) -> AttachedContent {
+    /// is called for each message an isolated-world script posts. Filters are
+    /// left out while blocking is paused for the tab's site.
+    pub fn attach(
+        &self,
+        manager: &UserContentManager,
+        filters_on: bool,
+        on_message: impl Fn(i64, String, GmReply) + Clone + 'static,
+    ) -> AttachedContent {
         let (generation, built) = {
             let inner = self.0.borrow();
             (inner.generation, inner.built.clone())
@@ -136,7 +160,9 @@ impl UserContent {
         for sheet in &built.sheets {
             manager.add_style_sheet(sheet);
         }
-        AttachedContent { generation, built, signals }
+        let mut attached = AttachedContent { generation, built, signals, filters_on: false };
+        attached.set_filters_on(manager, filters_on);
+        attached
     }
 }
 
@@ -145,6 +171,7 @@ pub struct AttachedContent {
     generation: u64,
     built: Rc<Built>,
     signals: Vec<glib::SignalHandlerId>,
+    filters_on: bool,
 }
 
 impl AttachedContent {
@@ -152,8 +179,28 @@ impl AttachedContent {
         self.generation
     }
 
+    pub fn filters_on(&self) -> bool {
+        self.filters_on
+    }
+
+    /// Add or remove this tab's filter lists ("pause blocking on this site").
+    pub fn set_filters_on(&mut self, manager: &UserContentManager, on: bool) {
+        if on == self.filters_on {
+            return;
+        }
+        for filter in &self.built.filters {
+            if on {
+                filter.add_to(manager);
+            } else {
+                filters::remove_from(manager, &filter.identifier());
+            }
+        }
+        self.filters_on = on;
+    }
+
     /// Remove exactly what was added (wry's own scripts stay).
-    pub fn detach(self, manager: &UserContentManager) {
+    pub fn detach(mut self, manager: &UserContentManager) {
+        self.set_filters_on(manager, false);
         for script in &self.built.scripts {
             manager.remove_script(script);
         }

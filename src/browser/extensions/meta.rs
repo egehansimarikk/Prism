@@ -158,6 +158,8 @@ pub const PRIVILEGED_GRANTS: &[&str] = &[
     "GM_openInTab",
     "GM_getResourceText",
     "GM_getResourceURL",
+    // Commands are listed in Site Info and run in the script's own world.
+    "GM_registerMenuCommand",
 ];
 
 /// Grants Prism implements (others are installed but reported as unsupported).

@@ -233,11 +233,14 @@ pub struct Extensions {
     pub userstyles_enabled: bool,
     /// Offer to install `*.user.js` / `*.user.css` links instead of showing their source.
     pub install_from_web: bool,
+    /// Subscribed filter lists are re-downloaded after this many hours
+    /// (sooner if a list's own `! Expires:` says so).
+    pub filter_update_interval_hours: u32,
 }
 
 impl Default for Extensions {
     fn default() -> Self {
-        Self { userscripts_enabled: true, userstyles_enabled: true, install_from_web: true }
+        Self { userscripts_enabled: true, userstyles_enabled: true, install_from_web: true, filter_update_interval_hours: 96 }
     }
 }
 
@@ -452,6 +455,7 @@ mod tests {
         let cfg = Config::load_from(dir.path());
         assert!(cfg.privacy.adblock_enabled, "missing sections fall back to defaults");
         assert!(cfg.extensions.userscripts_enabled && cfg.extensions.install_from_web);
+        assert_eq!(cfg.extensions.filter_update_interval_hours, 96);
         assert_eq!(cfg.search_url("a b&c"), "https://s.test/?q=a+b%26c");
         assert_eq!(cfg.search_engine_index(), SEARCH_ENGINES.len());
     }

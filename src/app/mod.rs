@@ -17,7 +17,9 @@
 //! it, see [`popover`].
 
 mod actions;
+mod container;
 mod extensions;
+mod filters;
 mod library;
 mod newtab;
 mod palette;
@@ -101,6 +103,8 @@ enum BannerAction {
     /// Let a userscript's `GM_xmlhttpRequest` reach `host`.
     ApproveConnect { ext_id: i64, host: String },
     ReloadTab { tab: i32 },
+    /// Close the container so it restarts with the new extension set.
+    RestartContainer,
 }
 
 pub struct App {
@@ -149,6 +153,10 @@ pub struct App {
     release: RefCell<Option<ReleaseInfo>>,
     /// Userscripts and user styles (see [`extensions`]).
     ext: extensions::ExtensionsCtl,
+    /// Compiled filter lists (see [`filters`]).
+    filters: filters::FiltersCtl,
+    /// Unpacked extensions for the compatibility container (see [`container`]).
+    container: container::ContainerCtl,
 }
 
 impl App {
@@ -236,6 +244,8 @@ impl App {
             install_kind: RefCell::new(None),
             release: RefCell::new(None),
             ext: extensions::ExtensionsCtl::new(store, user_content),
+            filters: filters::FiltersCtl::new(ExtensionStore::default_dir().join("filters")),
+            container: container::ContainerCtl::default(),
         })
     }
 
@@ -247,6 +257,8 @@ impl App {
         self.populate_settings(ui);
         self.rebuild_user_content();
         self.refresh_extensions();
+        self.filters_init();
+        self.container_sync_dirs(false);
         self.refresh_bookmarks_bar();
         self.sync_downloads();
         ui.set_container_available(self.flags.runtime_available.get());
@@ -392,6 +404,7 @@ impl App {
                 self.save_config_now();
             }
             self.extensions_tick();
+            self.filters_tick();
         }
 
         // 7. Every 5 s: follow the desktop's dark/light preference, persist the session.
@@ -492,6 +505,10 @@ impl App {
                     t.loading = true;
                     t.url = url.clone();
                 }
+                // Before the page's subresources: blocking follows the site's pause state.
+                let paused = self.flags.filters_paused_for(&url);
+                self.engine.borrow_mut().set_filters_paused(tab, paused);
+                self.menus_page_changed(tab);
                 self.apply_site_permissions(tab, &url);
                 if self.engine.borrow().active_id() == Some(tab) {
                     ui.set_find_current(0);
