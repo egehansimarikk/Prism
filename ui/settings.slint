@@ -1,0 +1,870 @@
+// Prism — full-page, searchable Material You 3 settings (Ctrl+,).
+//
+// Every control writes through `SettingsState.set-bool/int/string(key, value)`;
+// Rust maps keys onto `config.toml` and applies them live.
+
+import { ScrollView, ComboBox } from "std-widgets.slint";
+import {
+    Theme, Icons, Icon, IconButton, FilledButton, TonalButton, OutlinedButton, TextButton, Chip, LinearProgress,
+    Dialog, Switch, Checkbox, TextField, SegmentedButton, Divider
+} from "theme.slint";
+
+export struct DepItem {
+    name: string,
+    detail: string,
+    packages: string,
+    required: bool,
+    present: bool,
+}
+
+export global SettingsState {
+    in-out property <int> category;
+    in-out property <string> query;
+
+    // Rows and sections filter on these keyword strings while searching.
+    public pure function matches(text: string) -> bool {
+        return query == "" || text.to-lowercase().replace-all(query.to-lowercase(), "") != text.to-lowercase();
+    }
+    public pure function show-section(index: int, keywords: string) -> bool {
+        return (query == "" && category == index) || (query != "" && matches(keywords));
+    }
+
+    // General & Search
+    in property <bool> is-default-browser;
+    in property <string> default-browser-status: "Checking…";
+    in-out property <int> startup-mode;
+    in-out property <string> homepage-url;
+    in property <[string]> search-engines;
+    in-out property <int> search-engine-index;
+    in-out property <string> custom-search-url;
+    in-out property <bool> show-home-button;
+    in-out property <bool> show-bookmarks-bar;
+
+    // Appearance
+    in-out property <int> theme-mode;
+    in property <[color]> accent-colors;
+    in property <[string]> accent-hexes;
+    in-out property <string> accent-hex;
+    in property <[string]> zoom-levels;
+    in-out property <int> zoom-index;
+    in-out property <bool> compact-tabs;
+
+    // Privacy & Security
+    in-out property <bool> adblock;
+    in-out property <bool> https-only;
+    in-out property <bool> do-not-track;
+    in-out property <bool> clear-on-exit;
+    in-out property <bool> show-clear-dialog;
+    in-out property <bool> clear-history: true;
+    in-out property <bool> clear-downloads: true;
+    in-out property <bool> clear-cookies: true;
+    in-out property <int> clear-range: 1;
+    in property <bool> clearing;
+    in property <string> clear-status;
+
+    // Downloads
+    in property <string> download-dir;
+    in-out property <bool> ask-where-to-save;
+
+    // Hybrid container
+    in property <[string]> domains;
+    in-out property <string> new-domain;
+    in-out property <int> handoff-mode;
+    in property <string> detected-runtime;
+    in-out property <string> custom-binary;
+    in property <string> container-status;
+
+    // System
+    in-out property <bool> hardware-acceleration;
+    in-out property <string> user-agent;
+    in property <string> engine-version;
+
+    // Dependency checker
+    in property <[DepItem]> deps;
+    in property <bool> deps-scanning: true;
+    in property <string> distro-label;
+    in property <string> pkg-manager-label;
+    in property <bool> immutable;
+    in property <string> immutable-hint;
+    in property <string> install-command;
+    in property <bool> can-install;
+    in property <bool> installing;
+    in property <float> install-progress;
+    in property <string> install-log;
+    in property <string> install-status;
+
+    // Updater
+    in property <string> current-version;
+    in property <string> latest-version: "—";
+    in property <string> install-kind: "Detecting…";
+    in property <string> changelog;
+    in property <string> update-status;
+    in property <bool> update-available;
+    in property <bool> update-checking;
+    in property <bool> updating;
+    in property <float> update-progress;
+    in property <bool> can-self-update;
+    in property <string> update-note;
+
+    callback set-bool(string, bool);
+    callback set-int(string, int);
+    callback set-string(string, string);
+    callback make-default-browser();
+    callback pick-download-dir();
+    callback add-domain(string);
+    callback remove-domain(string);
+    callback reset-container-profile();
+    callback clear-browsing-data();
+    callback install-deps();
+    callback rescan-deps();
+    callback check-updates();
+    callback start-update();
+    callback open-release-page();
+    callback close();
+}
+
+component SectionHeader inherits Text {
+    font-size: Theme.title-md;
+    font-weight: 600;
+    color: Theme.primary;
+}
+
+component Card inherits Rectangle {
+    border-radius: Theme.shape-lg;
+    background: Theme.surface-container-low;
+    VerticalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        @children
+    }
+}
+
+component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    min-height: 68px;
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 20px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 120px;
+            spacing: 2px;
+            Text { text: root.label; color: Theme.on-surface; font-size: Theme.body-lg; wrap: word-wrap; }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.on-surface-variant;
+                font-size: Theme.body-md;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked();
+    height: 52px;
+    border-radius: 26px;
+    background: selected ? Theme.secondary-container
+        : ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity) : transparent;
+    animate background { duration: Theme.motion-short; }
+    accessible-role: button;
+    accessible-label: text;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            icon: root.icon;
+            tint: root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            overflow: elide;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component LogView inherits Rectangle {
+    in property <string> text;
+    in property <string> empty-text;
+    min-height: 120px;
+    border-radius: Theme.shape-md;
+    background: Theme.surface-container-lowest;
+    changed text => { view.content-y = min(0px, view.visible-height - view.content-height); }
+    view := ScrollView {
+        content-width: self.visible-width;
+        content-height: body.preferred-height + 20px;
+        body := Text {
+            x: 12px;
+            y: 10px;
+            width: view.visible-width - 24px;
+            text: root.text == "" ? root.empty-text : root.text;
+            wrap: word-wrap;
+            font-family: Theme.mono;
+            font-size: Theme.label-md;
+            color: root.text == "" ? Theme.on-surface-variant : Theme.on-surface;
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    property <bool> narrow: root.width < 1100px;
+    background: Theme.surface;
+    TouchArea { }
+
+    property <[{name: string, icon: string, keywords: string}]> categories: [
+        { name: "General & Search", icon: Icons.home, keywords: "default browser startup restore homepage search engine home button bookmarks bar" },
+        { name: "Appearance", icon: Icons.palette, keywords: "theme dark light system accent color colour zoom compact tabs" },
+        { name: "Privacy & Security", icon: Icons.shield, keywords: "clear browsing data history cookies cache ad blocker ads trackers https only do not track exit" },
+        { name: "Downloads", icon: Icons.download, keywords: "download location folder ask where save" },
+        { name: "Hybrid Container", icon: Icons.container, keywords: "hybrid container drm widevine webhid chromium domains redirect reset profile netflix spotify" },
+        { name: "System & Updates", icon: Icons.memory, keywords: "hardware acceleration gpu user agent dependencies gstreamer install update version release" },
+    ];
+
+    VerticalLayout {
+        // ---- Top app bar ----
+        Rectangle {
+            height: 72px;
+            background: Theme.surface-container;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 24px;
+                spacing: 12px;
+                IconButton {
+                    y: 16px;
+                    icon: Icons.back;
+                    tooltip: "Back to browsing";
+                    clicked => { SettingsState.close(); }
+                }
+                Text {
+                    text: "Settings";
+                    vertical-alignment: center;
+                    font-size: Theme.title-lg;
+                    color: Theme.on-surface;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                TextField {
+                    y: 14px;
+                    width: root.narrow ? 260px : 380px;
+                    leading-icon: Icons.search;
+                    placeholder: "Search settings";
+                    text <=> SettingsState.query;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            // ---- Navigation rail ----
+            Rectangle {
+                width: root.narrow ? 216px : 264px;
+                background: Theme.surface-container;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+                    for cat[i] in root.categories: NavItem {
+                        text: cat.name;
+                        icon: cat.icon;
+                        selected: SettingsState.query == "" && SettingsState.category == i;
+                        clicked => {
+                            SettingsState.query = "";
+                            SettingsState.category = i;
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Text {
+                        text: "Prism " + SettingsState.current-version;
+                        horizontal-alignment: center;
+                        font-size: Theme.label-md;
+                        color: Theme.on-surface-variant;
+                    }
+                }
+            }
+
+            // ---- Content ----
+            sv := ScrollView {
+                horizontal-stretch: 1;
+                content-width: self.visible-width;
+                content-height: col.preferred-height;
+                col := VerticalLayout {
+                    x: max(24px, (sv.visible-width - 820px) / 2);
+                    width: min(820px, sv.visible-width - 48px);
+                    padding-top: 24px;
+                    padding-bottom: 48px;
+                    spacing: 14px;
+
+                    if SettingsState.query != "": Text {
+                        text: "Results for “" + SettingsState.query + "”";
+                        color: Theme.on-surface-variant;
+                    }
+
+                    // ================= 1. General & Search =================
+                    if SettingsState.show-section(0, root.categories[0].keywords): VerticalLayout {
+                        spacing: 10px;
+                        SectionHeader { text: "General & Search"; }
+                        Card {
+                            if SettingsState.matches("default browser xdg-settings"): SettingRow {
+                                label: "Default browser";
+                                description: SettingsState.default-browser-status;
+                                TonalButton {
+                                    text: SettingsState.is-default-browser ? "Default" : "Make default";
+                                    enabled: !SettingsState.is-default-browser;
+                                    clicked => { SettingsState.make-default-browser(); }
+                                }
+                            }
+                            if SettingsState.matches("on startup restore tabs new tab homepage"): SettingRow {
+                                label: "On startup";
+                                SegmentedButton {
+                                    width: root.narrow ? 290px : 360px;
+                                    options: ["New tab", "Restore tabs", "Homepage"];
+                                    selected <=> SettingsState.startup-mode;
+                                    changed(i) => { SettingsState.set-int("startup_mode", i); }
+                                }
+                            }
+                            if SettingsState.matches("homepage home page url"): SettingRow {
+                                label: "Homepage";
+                                description: "Used by the Home button and the “Homepage” startup option. Empty = New Tab page.";
+                                TextField {
+                                    width: root.narrow ? 220px : 300px;
+                                    placeholder: "https://…";
+                                    text <=> SettingsState.homepage-url;
+                                    edited(t) => { SettingsState.set-string("homepage_url", t); }
+                                }
+                            }
+                            if SettingsState.matches("search engine address bar duckduckgo google bing brave"): SettingRow {
+                                label: "Search engine";
+                                description: "Used in the address bar and on the New Tab page.";
+                                ComboBox {
+                                    width: 220px;
+                                    model: SettingsState.search-engines;
+                                    current-index <=> SettingsState.search-engine-index;
+                                    selected => { SettingsState.set-int("search_engine", self.current-index); }
+                                }
+                            }
+                            if SettingsState.search-engine-index == SettingsState.search-engines.length - 1
+                                && SettingsState.matches("custom search url engine"): SettingRow {
+                                label: "Custom search URL";
+                                description: "Use %s where the search terms go.";
+                                TextField {
+                                    width: root.narrow ? 240px : 340px;
+                                    monospace: true;
+                                    placeholder: "https://example.com/search?q=%s";
+                                    text <=> SettingsState.custom-search-url;
+                                    edited(t) => { SettingsState.set-string("search_engine_url", t); }
+                                }
+                            }
+                            if SettingsState.matches("show home button toolbar"): SettingRow {
+                                label: "Show Home button";
+                                Switch {
+                                    checked <=> SettingsState.show-home-button;
+                                    toggled(v) => { SettingsState.set-bool("show_home_button", v); }
+                                }
+                            }
+                            if SettingsState.matches("show bookmarks bar"): SettingRow {
+                                label: "Show bookmarks bar";
+                                Switch {
+                                    checked <=> SettingsState.show-bookmarks-bar;
+                                    toggled(v) => { SettingsState.set-bool("show_bookmarks_bar", v); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ================= 2. Appearance =================
+                    if SettingsState.show-section(1, root.categories[1].keywords): VerticalLayout {
+                        spacing: 10px;
+                        SectionHeader { text: "Appearance"; }
+                        Card {
+                            if SettingsState.matches("theme dark light system mode"): SettingRow {
+                                label: "Theme";
+                                SegmentedButton {
+                                    width: root.narrow ? 270px : 320px;
+                                    options: ["System", "Dark", "Light"];
+                                    selected <=> SettingsState.theme-mode;
+                                    changed(i) => { SettingsState.set-int("theme_mode", i); }
+                                }
+                            }
+                            if SettingsState.matches("accent color colour material you"): SettingRow {
+                                label: "Accent color";
+                                description: "Seed color for the Material You palette.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    for swatch[i] in SettingsState.accent-colors: Rectangle {
+                                        width: 32px;
+                                        height: 32px;
+                                        border-radius: 16px;
+                                        background: swatch;
+                                        border-width: SettingsState.accent-hexes[i] == SettingsState.accent-hex ? 3px : 0px;
+                                        border-color: Theme.on-surface;
+                                        if SettingsState.accent-hexes[i] == SettingsState.accent-hex: Icon {
+                                            icon: Icons.check;
+                                            size: 16px;
+                                            tint: #ffffff;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { SettingsState.set-string("accent_hex", SettingsState.accent-hexes[i]); }
+                                        }
+                                    }
+                                    TextField {
+                                        width: 120px;
+                                        monospace: true;
+                                        placeholder: "#RRGGBB";
+                                        text <=> SettingsState.accent-hex;
+                                        accepted(t) => { SettingsState.set-string("accent_hex", t); }
+                                    }
+                                }
+                            }
+                            if SettingsState.matches("default zoom page size"): SettingRow {
+                                label: "Default zoom";
+                                ComboBox {
+                                    width: 140px;
+                                    model: SettingsState.zoom-levels;
+                                    current-index <=> SettingsState.zoom-index;
+                                    selected => { SettingsState.set-int("default_zoom", self.current-index); }
+                                }
+                            }
+                            if SettingsState.matches("compact tabs density"): SettingRow {
+                                label: "Compact tabs";
+                                description: "Shorter tab strip and toolbar.";
+                                Switch {
+                                    checked <=> SettingsState.compact-tabs;
+                                    toggled(v) => { SettingsState.set-bool("compact_tabs", v); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ================= 3. Privacy & Security =================
+                    if SettingsState.show-section(2, root.categories[2].keywords): VerticalLayout {
+                        spacing: 10px;
+                        SectionHeader { text: "Privacy & Security"; }
+                        Card {
+                            if SettingsState.matches("clear browsing data history cookies cache downloads"): SettingRow {
+                                label: "Clear browsing data";
+                                description: "History, downloads list, cookies and cached files.";
+                                OutlinedButton {
+                                    text: "Clear data…";
+                                    icon: Icons.delete;
+                                    clicked => { SettingsState.show-clear-dialog = true; }
+                                }
+                            }
+                            if SettingsState.matches("ad blocker ads trackers content filter"): SettingRow {
+                                label: "Block ads and trackers";
+                                description: "Blocks known ad/tracker hosts. Script-level filtering applies to newly opened tabs.";
+                                Switch {
+                                    checked <=> SettingsState.adblock;
+                                    toggled(v) => { SettingsState.set-bool("adblock_enabled", v); }
+                                }
+                            }
+                            if SettingsState.matches("https only secure connections upgrade"): SettingRow {
+                                label: "HTTPS-only mode";
+                                description: "Upgrade plain-HTTP pages to HTTPS (local network addresses are exempt).";
+                                Switch {
+                                    checked <=> SettingsState.https-only;
+                                    toggled(v) => { SettingsState.set-bool("https_only", v); }
+                                }
+                            }
+                            if SettingsState.matches("do not track dnt global privacy control"): SettingRow {
+                                label: "Send “Do Not Track”";
+                                description: "Exposes navigator.doNotTrack and Global Privacy Control to sites in new tabs.";
+                                Switch {
+                                    checked <=> SettingsState.do-not-track;
+                                    toggled(v) => { SettingsState.set-bool("do_not_track", v); }
+                                }
+                            }
+                            if SettingsState.matches("clear on exit history cookies close"): SettingRow {
+                                label: "Clear history and cookies when Prism closes";
+                                Switch {
+                                    checked <=> SettingsState.clear-on-exit;
+                                    toggled(v) => { SettingsState.set-bool("clear_on_exit", v); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ================= 4. Downloads =================
+                    if SettingsState.show-section(3, root.categories[3].keywords): VerticalLayout {
+                        spacing: 10px;
+                        SectionHeader { text: "Downloads"; }
+                        Card {
+                            if SettingsState.matches("download location folder path"): SettingRow {
+                                label: "Location";
+                                description: SettingsState.download-dir;
+                                TonalButton {
+                                    text: "Change…";
+                                    icon: Icons.folder;
+                                    clicked => { SettingsState.pick-download-dir(); }
+                                }
+                            }
+                            if SettingsState.matches("ask where to save each file download"): SettingRow {
+                                label: "Ask where to save each file";
+                                Switch {
+                                    checked <=> SettingsState.ask-where-to-save;
+                                    toggled(v) => { SettingsState.set-bool("ask_where_to_save", v); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ================= 5. Hybrid Container =================
+                    if SettingsState.show-section(4, root.categories[4].keywords): VerticalLayout {
+                        spacing: 10px;
+                        SectionHeader { text: "Hybrid Container (DRM & WebHID)"; }
+                        Card {
+                            if SettingsState.matches("container launch automatically ask banner handoff"): SettingRow {
+                                label: "When a matching site opens";
+                                description: "Launch the Chromium container right away, or show a banner and let you decide.";
+                                SegmentedButton {
+                                    width: root.narrow ? 230px : 300px;
+                                    options: ["Launch", "Ask first"];
+                                    selected <=> SettingsState.handoff-mode;
+                                    changed(i) => { SettingsState.set-bool("prompt_before_handoff", i == 1); }
+                                }
+                            }
+                            if SettingsState.matches("container browser chromium binary path detected custom"): SettingRow {
+                                label: "Container browser";
+                                description: "Detected: " + SettingsState.detected-runtime;
+                                TextField {
+                                    width: root.narrow ? 220px : 300px;
+                                    monospace: true;
+                                    placeholder: "Auto-detect (path or command)";
+                                    text <=> SettingsState.custom-binary;
+                                    edited(t) => { SettingsState.set-string("custom_container_binary", t); }
+                                }
+                            }
+                            if SettingsState.matches("reset container profile cookies widevine"): SettingRow {
+                                label: "Reset container profile";
+                                description: SettingsState.container-status == "" ? "Closes container windows and deletes their isolated profile (logins, cookies, DRM licences)." : SettingsState.container-status;
+                                OutlinedButton {
+                                    text: "Reset";
+                                    icon: Icons.delete;
+                                    clicked => { SettingsState.reset-container-profile(); }
+                                }
+                            }
+                        }
+                        if SettingsState.matches("auto redirect domains netflix spotify list"): Card {
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                padding-top: 14px;
+                                Text {
+                                    text: "Sites that always open in the container";
+                                    color: Theme.on-surface;
+                                    font-size: Theme.body-lg;
+                                }
+                            }
+                            for domain in SettingsState.domains: HorizontalLayout {
+                                height: 48px;
+                                padding-left: 20px;
+                                padding-right: 12px;
+                                spacing: 12px;
+                                Icon { y: 14px; icon: Icons.globe; }
+                                Text {
+                                    text: domain;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    color: Theme.on-surface;
+                                }
+                                IconButton {
+                                    y: 4px;
+                                    icon: Icons.delete;
+                                    tooltip: "Remove " + domain;
+                                    clicked => { SettingsState.remove-domain(domain); }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    placeholder: "example.com";
+                                    text <=> SettingsState.new-domain;
+                                    accepted(t) => { SettingsState.add-domain(t); }
+                                }
+                                TonalButton {
+                                    y: 2px;
+                                    text: "Add";
+                                    icon: Icons.add;
+                                    enabled: SettingsState.new-domain != "";
+                                    clicked => { SettingsState.add-domain(SettingsState.new-domain); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ================= 6. System & Updates =================
+                    if SettingsState.show-section(5, root.categories[5].keywords): VerticalLayout {
+                        spacing: 10px;
+                        SectionHeader { text: "System & Updates"; }
+                        Card {
+                            if SettingsState.matches("hardware acceleration gpu compositing"): SettingRow {
+                                label: "Use hardware acceleration";
+                                description: "Turn off if video or WebGL renders incorrectly.";
+                                Switch {
+                                    checked <=> SettingsState.hardware-acceleration;
+                                    toggled(v) => { SettingsState.set-bool("hardware_acceleration", v); }
+                                }
+                            }
+                            if SettingsState.matches("custom user agent ua string"): SettingRow {
+                                label: "Custom user agent";
+                                description: "Leave empty for the default WebKitGTK user agent.";
+                                TextField {
+                                    width: root.narrow ? 240px : 340px;
+                                    monospace: true;
+                                    placeholder: "Default";
+                                    text <=> SettingsState.user-agent;
+                                    edited(t) => { SettingsState.set-string("user_agent", t); }
+                                }
+                            }
+                        }
+
+                        // ---- Dependency checker & installer ----
+                        if SettingsState.matches("dependencies gstreamer codecs install webkit chromium"): Card {
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Icon { y: 2px; icon: Icons.wrench; tint: Theme.primary; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        Text { text: "System dependencies"; font-size: Theme.body-lg; color: Theme.on-surface; }
+                                        Text {
+                                            text: SettingsState.distro-label + "  ·  " + SettingsState.pkg-manager-label;
+                                            color: Theme.on-surface-variant;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                                if SettingsState.immutable: Rectangle {
+                                    border-radius: Theme.shape-md;
+                                    background: Theme.tertiary-container;
+                                    HorizontalLayout {
+                                        padding: 12px;
+                                        spacing: 12px;
+                                        Icon { icon: Icons.info; tint: Theme.on-tertiary-container; }
+                                        Text {
+                                            text: SettingsState.immutable-hint;
+                                            wrap: word-wrap;
+                                            horizontal-stretch: 1;
+                                            color: Theme.on-tertiary-container;
+                                        }
+                                    }
+                                }
+                                for dep in SettingsState.deps: HorizontalLayout {
+                                    height: 48px;
+                                    spacing: 14px;
+                                    Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        icon: dep.present ? Icons.check : (dep.required ? Icons.cross : Icons.warning);
+                                        tint: dep.present ? Theme.success : (dep.required ? Theme.error : Theme.tertiary);
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Text { text: dep.name; color: Theme.on-surface; font-weight: 600; overflow: elide; }
+                                        Text {
+                                            text: dep.present ? dep.detail : (dep.packages == "" ? dep.detail : "Missing · " + dep.packages);
+                                            font-size: Theme.label-md;
+                                            color: Theme.on-surface-variant;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Chip {
+                                        y: (parent.height - self.height) / 2;
+                                        text: dep.required ? "Required" : "Recommended";
+                                        container-color: dep.required ? Theme.primary-container : Theme.surface-container-highest;
+                                        content-color: dep.required ? Theme.on-primary-container : Theme.on-surface-variant;
+                                    }
+                                }
+                                if SettingsState.install-command != "": Text {
+                                    text: "Will run: " + SettingsState.install-command;
+                                    font-family: Theme.mono;
+                                    font-size: Theme.label-md;
+                                    color: Theme.on-surface-variant;
+                                    wrap: word-wrap;
+                                }
+                                if SettingsState.installing || SettingsState.install-progress > 0: LinearProgress {
+                                    progress: SettingsState.installing && SettingsState.install-progress <= 0 ? -1 : SettingsState.install-progress;
+                                }
+                                LogView {
+                                    height: 150px;
+                                    text: SettingsState.install-log;
+                                    empty-text: "Installer output will appear here.";
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: SettingsState.install-status;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        color: Theme.on-surface-variant;
+                                    }
+                                    TextButton {
+                                        text: "Rescan";
+                                        enabled: !SettingsState.installing && !SettingsState.deps-scanning;
+                                        clicked => { SettingsState.rescan-deps(); }
+                                    }
+                                    FilledButton {
+                                        text: SettingsState.installing ? "Installing…" : "Install Missing Dependencies";
+                                        icon: Icons.download;
+                                        enabled: SettingsState.can-install && !SettingsState.installing && !SettingsState.deps-scanning;
+                                        clicked => { SettingsState.install-deps(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Self-updater ----
+                        if SettingsState.matches("update version release package appimage deb rpm restart"): Card {
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Icon { y: 2px; icon: Icons.download; tint: Theme.primary; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: SettingsState.update-available ? "Update available" : "Software update";
+                                            font-size: Theme.body-lg;
+                                            color: Theme.on-surface;
+                                        }
+                                        Text { text: SettingsState.update-status; color: Theme.on-surface-variant; overflow: elide; }
+                                    }
+                                    Chip {
+                                        y: 6px;
+                                        text: SettingsState.install-kind;
+                                        container-color: SettingsState.can-self-update ? Theme.secondary-container : Theme.tertiary-container;
+                                        content-color: SettingsState.can-self-update ? Theme.on-secondary-container : Theme.on-tertiary-container;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    VerticalLayout {
+                                        Text { text: "Installed"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                                        Text { text: "v" + SettingsState.current-version; font-size: Theme.title-lg; color: Theme.on-surface; }
+                                    }
+                                    VerticalLayout {
+                                        Text { text: "Latest release"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                                        Text {
+                                            text: SettingsState.latest-version;
+                                            font-size: Theme.title-lg;
+                                            color: SettingsState.update-available ? Theme.primary : Theme.on-surface;
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if SettingsState.update-note != "": Text {
+                                    text: SettingsState.update-note;
+                                    wrap: word-wrap;
+                                    color: Theme.on-surface-variant;
+                                }
+                                if SettingsState.changelog != "": LogView {
+                                    height: 140px;
+                                    text: SettingsState.changelog;
+                                }
+                                if SettingsState.updating || SettingsState.update-checking: LinearProgress {
+                                    progress: SettingsState.update-checking || SettingsState.update-progress <= 0 ? -1 : SettingsState.update-progress;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    TextButton {
+                                        text: "Release page";
+                                        icon: Icons.open-external;
+                                        clicked => { SettingsState.open-release-page(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    TextButton {
+                                        text: "Check again";
+                                        enabled: !SettingsState.updating && !SettingsState.update-checking;
+                                        clicked => { SettingsState.check-updates(); }
+                                    }
+                                    FilledButton {
+                                        text: SettingsState.updating ? "Updating…" : "Update & Restart";
+                                        icon: Icons.reload;
+                                        enabled: SettingsState.update-available && SettingsState.can-self-update && !SettingsState.updating;
+                                        clicked => { SettingsState.start-update(); }
+                                    }
+                                }
+                            }
+                        }
+                        if SettingsState.query == "": Text {
+                            text: SettingsState.engine-version;
+                            font-size: Theme.label-md;
+                            color: Theme.on-surface-variant;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Clear Browsing Data dialog ----
+    if SettingsState.show-clear-dialog: Dialog {
+        dialog-width: 460px;
+        dialog-height: 440px;
+        dismiss => { if (!SettingsState.clearing) { SettingsState.show-clear-dialog = false; } }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 10px;
+            Text { text: "Clear browsing data"; font-size: Theme.headline-sm; color: Theme.on-surface; }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Time range"; vertical-alignment: center; color: Theme.on-surface-variant; }
+                ComboBox {
+                    horizontal-stretch: 1;
+                    model: ["Last hour", "Last 24 hours", "Last 7 days", "Last 4 weeks", "All time"];
+                    current-index <=> SettingsState.clear-range;
+                }
+            }
+            Checkbox { text: "Browsing history"; checked <=> SettingsState.clear-history; }
+            Checkbox { text: "Download history"; checked <=> SettingsState.clear-downloads; }
+            Checkbox { text: "Cookies, site data and cached files"; checked <=> SettingsState.clear-cookies; }
+            Text {
+                text: SettingsState.clear-status;
+                color: Theme.on-surface-variant;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            if SettingsState.clearing: LinearProgress { progress: -1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                TextButton {
+                    text: "Cancel";
+                    enabled: !SettingsState.clearing;
+                    clicked => { SettingsState.show-clear-dialog = false; }
+                }
+                FilledButton {
+                    text: "Clear data";
+                    enabled: !SettingsState.clearing
+                        && (SettingsState.clear-history || SettingsState.clear-downloads || SettingsState.clear-cookies);
+                    clicked => { SettingsState.clear-browsing-data(); }
+                }
+            }
+        }
+    }
+}

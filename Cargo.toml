@@ -1,0 +1,58 @@
+[package]
+name = "prism"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A Material You 3 Linux web browser: Slint chrome over a WebKitGTK engine"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/egehansimarikk/prism"
+build = "build.rs"
+
+[dependencies]
+# UI chrome: winit backend (X11/XWayland, see browser::engine docs), femtovg GPU renderer with software fallback.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit-x11",
+    "renderer-femtovg",
+    "renderer-software",
+    "raw-window-handle-06",
+    "accessibility",
+    "unstable-winit-030",
+] }
+# Web engine: WebKitGTK (webkit2gtk-4.1) hosted as an X11 child surface below the Slint toolbar.
+wry = "0.57"
+gtk = "0.18"
+gdk-x11-sys = { package = "gdkx11-sys", version = "0.18" }
+# Direct Xlib calls on the webview's container window (map/unmap, focus, background); already used by wry.
+x11-dl = "2.21"
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+dirs = "6"
+url = "2"
+anyhow = "1"
+base64 = "0.22"
+toml = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

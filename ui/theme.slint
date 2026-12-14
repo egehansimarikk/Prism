@@ -1,0 +1,575 @@
+// Prism — Material You 3 design tokens and primitive components.
+//
+// Colours follow the M3 baseline (purple) scheme. Every component reads from
+// `Theme`, so flipping `Theme.dark` restyles the whole chrome at runtime.
+
+export global Theme {
+    in-out property <bool> dark: true;
+
+    // ---- Tonal surfaces (elevation via tone, not shadow) ----
+    out property <color> surface: dark ? #141218 : #fef7ff;
+    out property <color> surface-dim: dark ? #141218 : #ded8e1;
+    out property <color> surface-container-lowest: dark ? #0f0d13 : #ffffff;
+    out property <color> surface-container-low: dark ? #1d1b20 : #f7f2fa;
+    out property <color> surface-container: dark ? #211f26 : #f3edf7;
+    out property <color> surface-container-high: dark ? #2b2930 : #ece6f0;
+    out property <color> surface-container-highest: dark ? #36343b : #e6e0e9;
+
+    out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
+    out property <color> on-surface-variant: dark ? #cac4d0 : #49454f;
+    out property <color> outline: dark ? #938f99 : #79747e;
+    out property <color> outline-variant: dark ? #49454f : #cac4d0;
+
+    // ---- Accent roles ----
+    // Accent ("Material You") roles: one tonal palette per mode, generated in
+    // Rust from the chosen seed colour (src/app/palette.rs).
+    in-out property <color> light-primary: #6750a4;
+    in-out property <color> light-on-primary: #ffffff;
+    in-out property <color> light-primary-container: #eaddff;
+    in-out property <color> light-on-primary-container: #21005d;
+    in-out property <color> light-secondary-container: #e8def8;
+    in-out property <color> light-on-secondary-container: #1d192b;
+    in-out property <color> dark-primary: #d0bcff;
+    in-out property <color> dark-on-primary: #381e72;
+    in-out property <color> dark-primary-container: #4f378b;
+    in-out property <color> dark-on-primary-container: #eaddff;
+    in-out property <color> dark-secondary-container: #4a4458;
+    in-out property <color> dark-on-secondary-container: #e8def8;
+    out property <color> primary: dark ? dark-primary : light-primary;
+    out property <color> on-primary: dark ? dark-on-primary : light-on-primary;
+    out property <color> primary-container: dark ? dark-primary-container : light-primary-container;
+    out property <color> on-primary-container: dark ? dark-on-primary-container : light-on-primary-container;
+    out property <color> secondary-container: dark ? dark-secondary-container : light-secondary-container;
+    out property <color> on-secondary-container: dark ? dark-on-secondary-container : light-on-secondary-container;
+    out property <color> tertiary: dark ? #efb8c8 : #7d5260;
+    out property <color> tertiary-container: dark ? #633b48 : #ffd8e4;
+    out property <color> on-tertiary-container: dark ? #ffd8e4 : #31111d;
+    out property <color> error: dark ? #f2b8b5 : #b3261e;
+    out property <color> on-error: dark ? #601410 : #ffffff;
+    out property <color> error-container: dark ? #8c1d18 : #f9dedc;
+    out property <color> on-error-container: dark ? #f9dedc : #410e0b;
+    // Not a core M3 role; harmonised "success" tone used for detected dependencies / HTTPS.
+    out property <color> success: dark ? #8fd9a0 : #1e7a3d;
+    out property <color> scrim: #000000;
+
+    // ---- Shape ----
+    out property <length> shape-xs: 4px;
+    out property <length> shape-sm: 8px;
+    out property <length> shape-md: 12px;
+    out property <length> shape-lg: 16px;
+    out property <length> shape-xl: 28px;
+    out property <length> omnibox-radius: 24px;
+
+    // ---- Typography ----
+    out property <length> label-sm: 11px;
+    out property <length> label-md: 12px;
+    out property <length> label-lg: 14px;
+    out property <length> body-md: 14px;
+    out property <length> body-lg: 16px;
+    out property <length> title-md: 16px;
+    out property <length> title-lg: 22px;
+    out property <length> headline-sm: 24px;
+    out property <string> mono: "monospace";
+
+    // ---- Motion ----
+    out property <duration> motion-short: 120ms;
+    out property <duration> motion-medium: 220ms;
+    out property <duration> motion-long: 320ms;
+
+    // ---- State-layer opacities ----
+    out property <float> hover-opacity: 0.08;
+    out property <float> press-opacity: 0.12;
+}
+
+// Material Symbols path data (24×24 viewbox).
+export global Icons {
+    out property <string> back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
+    out property <string> forward: "M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z";
+    out property <string> reload: "M17.65 6.35A7.96 7.96 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+    out property <string> close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+    out property <string> add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+    out property <string> more: "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
+    out property <string> lock: "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2z";
+    out property <string> info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z";
+    out property <string> warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z";
+    out property <string> container: "M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z";
+    out property <string> wrench: "M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z";
+    out property <string> download: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+    out property <string> check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+    out property <string> cross: "M12 2C6.47 2 2 6.47 2 12s4.47 10 10 10 10-4.47 10-10S17.53 2 12 2zm5 13.59L15.59 17 12 13.41 8.41 17 7 15.59 10.59 12 7 8.41 8.41 7 12 10.59 15.59 7 17 8.41 13.41 12 17 15.59z";
+    out property <string> shield: "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z";
+    out property <string> palette: "M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z";
+    out property <string> open-external: "M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z";
+    out property <string> folder: "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+    out property <string> star: "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z";
+    out property <string> star-outline: "M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z";
+    out property <string> history: "M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z";
+    out property <string> bookmark: "M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z";
+    out property <string> tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z";
+    out property <string> search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
+    out property <string> home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z";
+    out property <string> minus: "M19 13H5v-2h14v2z";
+    out property <string> print: "M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z";
+    out property <string> up: "M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z";
+    out property <string> down: "M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z";
+    out property <string> delete: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+    out property <string> edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z";
+    out property <string> bell: "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z";
+    out property <string> play: "M8 5v14l11-7z";
+    out property <string> memory: "M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z";
+    out property <string> globe: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z";
+}
+
+export component Icon inherits Path {
+    in property <string> icon;
+    in property <color> tint: Theme.on-surface-variant;
+    in property <length> size: 20px;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: icon;
+    fill: tint;
+    stroke-width: 0px;
+    animate fill { duration: Theme.motion-short; }
+}
+
+// Circular 40px icon button with an M3 state layer, optional "selected" tonal fill and badge dot.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> selected: false;
+    in property <bool> badge: false;
+    in property <color> badge-color: Theme.error;
+    in property <length> size: 40px;
+    in property <length> icon-size: 20px;
+    in property <string> tooltip;
+    callback clicked();
+
+    width: size;
+    height: size;
+    border-radius: self.height / 2;
+    background: selected ? Theme.secondary-container : transparent;
+    animate background { duration: Theme.motion-short; }
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+
+    state-layer := Rectangle {
+        border-radius: parent.border-radius;
+        background: !root.enabled ? transparent
+            : ta.pressed ? Theme.on-surface.with-alpha(Theme.press-opacity)
+            : ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity)
+            : transparent;
+        animate background { duration: Theme.motion-short; }
+    }
+
+    Icon {
+        icon: root.icon;
+        size: root.icon-size;
+        tint: !root.enabled ? Theme.on-surface.with-alpha(0.38)
+            : root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
+    }
+
+    if root.badge: Rectangle {
+        x: parent.width - 13px;
+        y: 7px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: root.badge-color;
+        border-width: 1.5px;
+        border-color: Theme.surface-container;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ButtonBase inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <color> container-color;
+    in property <color> content-color;
+    in property <color> border-color-normal: transparent;
+    callback clicked();
+
+    height: 40px;
+    min-width: 64px;
+    border-radius: 20px;
+    border-width: border-color-normal == transparent ? 0px : 1px;
+    border-color: border-color-normal;
+    background: !enabled && container-color != transparent ? Theme.on-surface.with-alpha(0.12) : container-color;
+    animate background { duration: Theme.motion-short; }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: !root.enabled ? transparent
+            : ta.pressed ? root.content-color.with-alpha(Theme.press-opacity)
+            : ta.has-hover ? root.content-color.with-alpha(Theme.hover-opacity)
+            : transparent;
+        animate background { duration: Theme.motion-short; }
+    }
+
+    HorizontalLayout {
+        padding-left: root.icon == "" ? 24px : 16px;
+        padding-right: 24px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            icon: root.icon;
+            size: 18px;
+            tint: root.enabled ? root.content-color : Theme.on-surface.with-alpha(0.38);
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: Theme.label-lg;
+            font-weight: 600;
+            color: root.enabled ? root.content-color : Theme.on-surface.with-alpha(0.38);
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component FilledButton inherits ButtonBase {
+    container-color: Theme.primary;
+    content-color: Theme.on-primary;
+}
+
+export component TonalButton inherits ButtonBase {
+    container-color: Theme.secondary-container;
+    content-color: Theme.on-secondary-container;
+}
+
+export component OutlinedButton inherits ButtonBase {
+    container-color: transparent;
+    content-color: Theme.primary;
+    border-color-normal: Theme.outline;
+}
+
+export component TextButton inherits ButtonBase {
+    container-color: transparent;
+    content-color: Theme.primary;
+}
+
+// Small pill label (status chips, install-kind, "Required" etc).
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> container-color: Theme.secondary-container;
+    in property <color> content-color: Theme.on-secondary-container;
+    height: 24px;
+    border-radius: 8px;
+    background: container-color;
+    animate background { duration: Theme.motion-short; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: Theme.label-md;
+            font-weight: 600;
+            color: root.content-color;
+        }
+    }
+}
+
+// M3 linear progress indicator. Negative progress => indeterminate sweep.
+export component LinearProgress inherits Rectangle {
+    in property <float> progress: 0;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.secondary-container;
+    clip: true;
+
+    if root.progress >= 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.progress, 0, 1);
+        height: parent.height;
+        border-radius: 2px;
+        background: Theme.primary;
+        animate width { duration: Theme.motion-medium; easing: ease-out; }
+    }
+    if root.progress < 0: Rectangle {
+        width: parent.width * 0.35;
+        height: parent.height;
+        border-radius: 2px;
+        background: Theme.primary;
+        x: -self.width + Math.mod(animation-tick() / 1ms, 1400) / 1400 * (parent.width + self.width);
+    }
+}
+
+// Modal dialog surface (surface-container-high, 28px corners) over a scrim.
+export component Dialog inherits Rectangle {
+    in property <length> dialog-width: 640px;
+    in property <length> dialog-height: 560px;
+    callback dismiss();
+
+    background: Theme.scrim.with-alpha(0.45);
+    // Swallow pointer events so nothing behind the scrim reacts.
+    TouchArea { clicked => { root.dismiss(); } }
+
+    surface := Rectangle {
+        width: min(root.dialog-width, root.width - 48px);
+        height: min(root.dialog-height, root.height - 48px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: Theme.shape-xl;
+        background: Theme.surface-container-high;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000055;
+        drop-shadow-offset-y: 8px;
+        clip: true;
+        // Clicks inside the surface must not dismiss.
+        TouchArea { }
+        @children
+    }
+}
+
+// Row in the overflow menu.
+export component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> trailing;
+    callback clicked();
+    height: 44px;
+    background: ta.pressed ? Theme.on-surface.with-alpha(Theme.press-opacity)
+        : ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity) : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            icon: root.icon;
+            size: 20px;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            font-size: Theme.body-md;
+            color: Theme.on-surface;
+        }
+        Text {
+            text: root.trailing;
+            vertical-alignment: center;
+            font-size: Theme.label-md;
+            color: Theme.on-surface-variant;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// M3 switch: 52×32 track; the handle grows when selected.
+export component Switch inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 52px;
+    height: 32px;
+    border-radius: 16px;
+    background: checked ? Theme.primary : Theme.surface-container-highest;
+    border-width: checked ? 0px : 2px;
+    border-color: Theme.outline;
+    opacity: enabled ? 1 : 0.38;
+    animate background { duration: Theme.motion-short; }
+    accessible-role: switch;
+    accessible-checked: checked;
+    accessible-action-default => { if (enabled) { root.checked = !root.checked; root.toggled(root.checked); } }
+
+    Rectangle {
+        width: root.checked ? 24px : 16px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.checked ? parent.width - self.width - 4px : 8px;
+        y: (parent.height - self.height) / 2;
+        background: root.checked ? Theme.on-primary : Theme.outline;
+        animate x, width { duration: Theme.motion-short; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component Checkbox inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> text;
+    callback toggled(bool);
+    height: 40px;
+    accessible-role: checkbox;
+    accessible-checked: checked;
+    accessible-label: text;
+    HorizontalLayout {
+        spacing: 14px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 2px;
+            border-width: root.checked ? 0px : 2px;
+            border-color: Theme.on-surface-variant;
+            background: root.checked ? Theme.primary : transparent;
+            animate background { duration: Theme.motion-short; }
+            if root.checked: Icon { icon: Icons.check; size: 16px; tint: Theme.on-primary; }
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: Theme.on-surface;
+            font-size: Theme.body-lg;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// Filled pill text field with optional leading icon and placeholder.
+export component TextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> leading-icon;
+    in property <bool> monospace;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted(string);
+    callback edited(string);
+    public function focus-input() { input.focus(); }
+
+    height: 44px;
+    min-width: 120px;
+    border-radius: 22px;
+    background: Theme.surface-container-highest;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: Theme.primary;
+    animate border-width { duration: Theme.motion-short; }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 10px;
+        if root.leading-icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            icon: root.leading-icon;
+            size: 18px;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                single-line: true;
+                vertical-alignment: center;
+                font-size: Theme.body-md;
+                font-family: root.monospace ? Theme.mono : "";
+                color: Theme.on-surface;
+                selection-background-color: Theme.primary.with-alpha(0.35);
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+            }
+            if root.text == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder;
+                vertical-alignment: center;
+                overflow: elide;
+                color: Theme.on-surface-variant;
+                font-size: Theme.body-md;
+            }
+        }
+    }
+}
+
+// M3 segmented button (single select).
+export component SegmentedButton inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected;
+    callback changed(int);
+    height: 40px;
+    border-radius: 20px;
+    border-width: 1px;
+    border-color: Theme.outline;
+    clip: true;
+    HorizontalLayout {
+        for option[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            min-width: 88px;
+            background: i == root.selected ? Theme.secondary-container
+                : seg-ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity) : transparent;
+            animate background { duration: Theme.motion-short; }
+            if i > 0: Rectangle { x: 0; width: 1px; background: Theme.outline; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                if i == root.selected: Icon {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.check;
+                    size: 16px;
+                    tint: Theme.on-secondary-container;
+                }
+                Text {
+                    text: option;
+                    vertical-alignment: center;
+                    font-size: Theme.label-lg;
+                    font-weight: 600;
+                    color: i == root.selected ? Theme.on-secondary-container : Theme.on-surface;
+                }
+            }
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.selected = i;
+                    root.changed(i);
+                }
+            }
+        }
+    }
+}
+
+// Anchored popover surface (menus, downloads, site info).
+export component Popover inherits Rectangle {
+    border-radius: Theme.shape-lg;
+    background: Theme.surface-container;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000066;
+    drop-shadow-offset-y: 4px;
+    clip: true;
+    // Swallow clicks so the dismiss layer underneath does not close us.
+    TouchArea { }
+    @children
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.outline-variant;
+}

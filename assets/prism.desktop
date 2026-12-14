@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Prism
+GenericName=Web Browser
+Comment=A Material You web browser for Linux
+Exec=prism %u
+TryExec=prism
+Icon=prism
+Terminal=false
+StartupNotify=true
+StartupWMClass=prism
+Categories=Network;WebBrowser;
+Keywords=web;browser;internet;www;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
