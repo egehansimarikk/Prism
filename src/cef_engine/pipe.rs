@@ -47,7 +47,9 @@ fn pipe_pair() -> Result<(i32, i32)> {
     }
 }
 
-/// Create the pipe and put Chromium's ends on fds 3 and 4. Before `initialize`.
+/// Create the pipe and put Chromium's ends on fds 3 and 4. Before `initialize`,
+/// and before anything else (a window, a database) can have taken those numbers:
+/// `dup2` silently replaces whatever file descriptor already has one.
 pub fn open() -> Result<()> {
     if PIPE.get().is_some() {
         return Ok(());
@@ -62,6 +64,9 @@ pub fn open() -> Result<()> {
         }
         libc::close(command_read);
         libc::close(answer_write);
+        // Writes must never stall a caller: see `write_bounded`.
+        let flags = libc::fcntl(command_write, libc::F_GETFL);
+        libc::fcntl(command_write, libc::F_SETFL, flags | libc::O_NONBLOCK);
         let _ = PIPE.set(Pipe {
             tx: Mutex::new(File::from_raw_fd(command_write)),
             rx: Mutex::new(Some(File::from_raw_fd(answer_read))),
@@ -91,6 +96,25 @@ pub fn start() {
     }
 }
 
+/// Write to the non-blocking command end, giving up after 500 ms in total.
+fn write_bounded(file: &mut File, mut bytes: &[u8]) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while !bytes.is_empty() {
+        match file.write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    bail!("Chromium is not reading the DevTools pipe");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Send a browser-level command and wait for its answer. Never call this on
 /// the Slint or a CEF thread.
 pub fn call(method: &str, params: Value) -> Result<Value> {
@@ -108,7 +132,7 @@ pub fn call_in(session: Option<&str>, method: &str, params: Value) -> Result<Val
     pipe.pending.lock().map_err(|_| anyhow!("pipe lock"))?.insert(id, tx);
     let mut bytes = serde_json::to_vec(&message)?;
     bytes.push(0);
-    pipe.tx.lock().map_err(|_| anyhow!("pipe lock"))?.write_all(&bytes)?;
+    write_bounded(&mut *pipe.tx.lock().map_err(|_| anyhow!("pipe lock"))?, &bytes)?;
     let answer = rx.recv_timeout(Duration::from_secs(20)).with_context(|| format!("{method} was not answered"))?;
     if let Some(error) = answer.get("error") {
         bail!("{}", error.get("message").and_then(Value::as_str).unwrap_or("unknown DevTools error"));

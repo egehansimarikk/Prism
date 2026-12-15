@@ -58,7 +58,24 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// Open the window system. Without a usable GPU (asked for, or OpenGL fails) the
+/// chrome is drawn in software too, unless the user chose a backend themselves.
+fn select_backend(disable_gpu: bool) -> Result<()> {
+    let select = |renderer: &str| slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderer.into()).select();
+    let user_choice = std::env::var_os("SLINT_BACKEND").is_some();
+    if disable_gpu && !user_choice {
+        return select("software").context("cannot open a window (is a Wayland or X11 session running?)");
+    }
+    match select("femtovg") {
+        Ok(()) => Ok(()),
+        Err(_) if !user_choice => select("software").context("cannot open a window (is a Wayland or X11 session running?)"),
+        Err(err) => Err(err).context("cannot open a window (is a Wayland or X11 session running?)"),
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
+    // Chromium's DevTools pipe needs fds 3 and 4: before a window or file can take them.
+    cef_engine::reserve_pipe()?;
     // Before any thread exists: it forks.
     let sandbox = cef_engine::sandbox_available();
     if !sandbox {
@@ -75,11 +92,7 @@ fn run(cli: Cli) -> Result<()> {
     };
     let url = Some(cli.url.join(" ")).filter(|u| !u.trim().is_empty());
 
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .renderer_name("femtovg".into())
-        .select()
-        .context("cannot open a window (is a Wayland or X11 session running?)")?;
+    select_backend(cli.disable_gpu)?;
 
     let services = services::init(profiles, &profile)?;
     let _ = services.profiles.set_last_used(&profile.id);

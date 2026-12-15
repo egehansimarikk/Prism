@@ -179,6 +179,11 @@ pub enum Started {
     HandedOver,
 }
 
+/// Claim fds 3 and 4 for Chromium's DevTools pipe. Call first thing in `main`.
+pub fn reserve_pipe() -> Result<()> {
+    pipe::open()
+}
+
 /// Start Chromium for the profile stored in `cache_root`.
 pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
     std::fs::create_dir_all(cache_root)?;
