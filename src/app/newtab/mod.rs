@@ -1,10 +1,15 @@
 //! New Tab page customization: theme presets, the background image and its
-//! dim overlay. The page's panel sends [`NewTabAction`]s; the results are
-//! saved to `[appearance]` and pushed live into every open New Tab page.
+//! dim overlay, the shortcut tiles ([`sites`]) and the weather card
+//! ([`weather`]). The page's panel sends [`NewTabAction`]s; the results are
+//! saved to `[appearance]` (or `prism.db`) and pushed live into every open
+//! New Tab page.
 //!
 //! The chosen image is copied to `~/.local/share/prism/wallpaper.<ext>` (so
 //! moving or deleting the original does no harm) and handed to the page as a
 //! `data:` URL, cached in the engine.
+
+mod sites;
+mod weather;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -28,6 +33,9 @@ pub(super) fn newtab_look(config: &Config) -> NewTabLook {
     NewTabLook {
         theme: config.appearance.newtab_theme,
         dim: config.appearance.newtab_wallpaper_dim,
+        rows: config.appearance.newtab_shortcut_rows,
+        weather_enabled: config.appearance.newtab_weather_enabled,
+        weather_city: config.appearance.newtab_weather_city.clone(),
         light: page_accent(&light),
         dark: page_accent(&dark),
     }
@@ -140,6 +148,25 @@ impl App {
             }
             NewTabAction::ChooseWallpaper => self.choose_wallpaper(),
             NewTabAction::ResetWallpaper => self.reset_wallpaper(),
+            NewTabAction::Rows(rows) => {
+                self.update_config(|c| c.appearance.newtab_shortcut_rows = rows);
+                self.push_newtab_look();
+                self.refresh_newtab_sites();
+            }
+            NewTabAction::Weather { enabled, city } => {
+                self.update_config(|c| {
+                    c.appearance.newtab_weather_enabled = enabled;
+                    if !city.is_empty() {
+                        c.appearance.newtab_weather_city = city;
+                    }
+                });
+                self.push_newtab_look();
+                self.refresh_weather(true);
+            }
+            NewTabAction::AddShortcut { url, title } => self.add_shortcut(&url, &title),
+            NewTabAction::Pin { slot, url, title } => self.pin_shortcut(slot, &url, &title),
+            NewTabAction::Unpin { slot } => self.unpin_shortcut(slot),
+            NewTabAction::Remove { slot, url } => self.remove_shortcut(slot, &url),
         }
     }
 
@@ -250,9 +277,11 @@ mod tests {
         let mut config = Config::default();
         config.appearance.newtab_theme = NewTabTheme::Midnight;
         config.appearance.newtab_wallpaper_dim = 0.5;
+        config.appearance.newtab_shortcut_rows = 2;
         let look = newtab_look(&config);
         assert_eq!(look.theme, NewTabTheme::Midnight);
         assert_eq!(look.dim, 0.5);
+        assert_eq!((look.rows, look.weather_enabled, look.weather_city.as_str()), (2, false, "Denizli"));
         assert!(look.light.primary.starts_with('#') && look.light.primary.len() == 7);
         assert_ne!(look.light.primary, look.dark.primary);
     }

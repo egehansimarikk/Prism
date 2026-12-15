@@ -142,7 +142,17 @@ pub struct Appearance {
     pub newtab_wallpaper_path: Option<String>,
     /// Opacity of the black overlay over the wallpaper, `0.0..=0.85`.
     pub newtab_wallpaper_dim: f32,
+    /// Rows of shortcut tiles on the New Tab page (1 or 2, eight per row).
+    pub newtab_shortcut_rows: u8,
+    /// Show the weather card on the New Tab page (queries Open-Meteo).
+    pub newtab_weather_enabled: bool,
+    /// City for the weather card.
+    pub newtab_weather_city: String,
 }
+
+/// Default weather city and its length cap.
+pub const NEWTAB_WEATHER_CITY_DEFAULT: &str = "Denizli";
+pub const NEWTAB_WEATHER_CITY_MAX: usize = 80;
 
 impl Default for Appearance {
     fn default() -> Self {
@@ -154,6 +164,9 @@ impl Default for Appearance {
             newtab_theme: NewTabTheme::Default,
             newtab_wallpaper_path: None,
             newtab_wallpaper_dim: NEWTAB_DIM_DEFAULT,
+            newtab_shortcut_rows: 1,
+            newtab_weather_enabled: false,
+            newtab_weather_city: NEWTAB_WEATHER_CITY_DEFAULT.into(),
         }
     }
 }
@@ -347,6 +360,9 @@ impl Config {
         }
         let appearance = &mut self.appearance;
         appearance.newtab_wallpaper_dim = clamp_dim(appearance.newtab_wallpaper_dim);
+        appearance.newtab_shortcut_rows = appearance.newtab_shortcut_rows.clamp(1, 2);
+        let city: String = appearance.newtab_weather_city.trim().chars().take(NEWTAB_WEATHER_CITY_MAX).collect();
+        appearance.newtab_weather_city = if city.is_empty() { NEWTAB_WEATHER_CITY_DEFAULT.into() } else { city };
         appearance.newtab_wallpaper_path = appearance.newtab_wallpaper_path.take().filter(|p| !p.trim().is_empty());
         if appearance.newtab_theme == NewTabTheme::CustomImage && appearance.newtab_wallpaper_path.is_none() {
             appearance.newtab_theme = NewTabTheme::Default;
@@ -472,6 +488,18 @@ mod tests {
         assert_eq!(cfg.appearance.newtab_theme, NewTabTheme::Default, "unknown theme falls back");
         assert_eq!(cfg.appearance.accent_hex, "#0061A4", "the rest of the file survives");
         assert_eq!(cfg.appearance.newtab_wallpaper_dim, NEWTAB_DIM_MAX);
+
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[appearance]\nnewtab_shortcut_rows = 9\nnewtab_weather_city = \"  \"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from(dir.path());
+        assert_eq!(cfg.appearance.newtab_shortcut_rows, 2, "rows are clamped to 1..=2");
+        assert_eq!(cfg.appearance.newtab_weather_city, NEWTAB_WEATHER_CITY_DEFAULT, "an empty city falls back");
+        assert!(!cfg.appearance.newtab_weather_enabled, "the weather widget is off by default");
+        std::fs::write(dir.path().join("config.toml"), "[appearance]\nnewtab_shortcut_rows = 0\n").unwrap();
+        assert_eq!(Config::load_from(dir.path()).appearance.newtab_shortcut_rows, 1);
 
         // A custom-image theme without an image is not kept.
         std::fs::write(dir.path().join("config.toml"), "[appearance]\nnewtab_theme = \"custom_image\"\n").unwrap();

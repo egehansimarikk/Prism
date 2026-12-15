@@ -57,6 +57,8 @@ impl App {
     pub(super) fn go_home(&self) {
         let home = self.config.borrow().general.homepage_url.trim().to_string();
         if home.is_empty() {
+            self.refresh_newtab_sites();
+            self.refresh_weather(false);
             self.engine.borrow_mut().show_start_page();
             if let Some(ui) = self.ui.upgrade() {
                 self.sync_tabs(&ui);

@@ -12,8 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
+/// 4: New Tab shortcuts (`newtab_pins`, `newtab_hidden`).
+/// 3: filter lists, the pause-blocking list and container extensions (`filters_db`).
 /// 2: userscripts and user styles (`extensions`, `extension_values`).
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS history (
@@ -191,6 +193,7 @@ impl Database {
         conn.execute_batch(SCHEMA).context("cannot create schema")?;
         conn.execute_batch(super::extensions_db::SCHEMA).context("cannot create the extensions schema")?;
         conn.execute_batch(super::filters_db::SCHEMA).context("cannot create the filter-list schema")?;
+        conn.execute_batch(super::topsites_db::SCHEMA).context("cannot create the New Tab shortcuts schema")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

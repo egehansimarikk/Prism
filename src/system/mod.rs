@@ -2,12 +2,26 @@
 
 pub mod deps;
 pub mod desktop;
+pub mod favicons;
 pub mod updater;
+pub mod weather;
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+/// A plain HTTP client for the New Tab page's small fetches (weather, favicons).
+pub(crate) fn plain_client(timeout: std::time::Duration) -> anyhow::Result<reqwest::Client> {
+    use anyhow::Context as _;
+    reqwest::Client::builder()
+        .user_agent(concat!("Prism/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .context("failed to build HTTP client")
+}
 
 /// Locate an executable on `PATH`, like `which(1)`.
 pub fn which(name: &str) -> Option<PathBuf> {

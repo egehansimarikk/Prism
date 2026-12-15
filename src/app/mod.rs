@@ -144,6 +144,13 @@ pub struct App {
     system_dark: Cell<Option<bool>>,
     /// The New Tab background-image dialog is open.
     wallpaper_dialog_open: Cell<bool>,
+    /// The last weather result (disk cache, then network) and a fetch in flight.
+    weather_cache: RefCell<Option<crate::system::weather::Cache>>,
+    weather_fetching: Cell<bool>,
+    /// New Tab tile icons: hosts being fetched, fetch permits, decoded icons.
+    favicon_inflight: RefCell<std::collections::HashSet<String>>,
+    favicon_permits: std::sync::Arc<tokio::sync::Semaphore>,
+    icon_memo: RefCell<std::collections::HashMap<String, String>>,
     /// Origin shown in the Site Info popover.
     site_origin: RefCell<String>,
     session_dirty: Cell<bool>,
@@ -237,6 +244,11 @@ impl App {
             no_content_filter: cli.no_content_filter,
             system_dark: Cell::new(system_dark),
             wallpaper_dialog_open: Cell::new(false),
+            weather_cache: RefCell::new(None),
+            weather_fetching: Cell::new(false),
+            favicon_inflight: RefCell::default(),
+            favicon_permits: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            icon_memo: RefCell::default(),
             site_origin: RefCell::new(String::new()),
             session_dirty: Cell::new(false),
             deps_report: RefCell::new(None),
@@ -253,6 +265,8 @@ impl App {
         self.apply_appearance(ui);
         // Before the first tab is created (on the first tick).
         self.load_saved_wallpaper();
+        self.refresh_newtab_sites();
+        self.refresh_weather(false);
         self.apply_chrome_prefs(ui);
         self.populate_settings(ui);
         self.rebuild_user_content();
@@ -458,6 +472,11 @@ impl App {
             }
         }
         let requests: Vec<Option<String>> = self.pending_tabs.borrow_mut().drain(..).collect();
+        if requests.iter().any(Option::is_none) {
+            // A New Tab is about to open: show up-to-date tiles and weather.
+            self.refresh_newtab_sites();
+            self.refresh_weather(false);
+        }
         for url in requests {
             let result = self.engine.borrow_mut().open_tab(&handle, url.as_deref());
             match result {

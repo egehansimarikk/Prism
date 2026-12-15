@@ -98,7 +98,22 @@ pub enum NewTabAction {
     Dim(f32),
     ChooseWallpaper,
     ResetWallpaper,
+    /// Rows of shortcut tiles (1 or 2).
+    Rows(u8),
+    /// The weather card was switched or its city changed.
+    Weather { enabled: bool, city: String },
+    /// "Add shortcut": the app picks the free slot.
+    AddShortcut { url: String, title: String },
+    /// Pin `url` in `slot` (also what editing a tile does).
+    Pin { slot: usize, url: String, title: String },
+    Unpin { slot: usize },
+    /// Remove the tile in `slot`: unpin it and stop suggesting its site.
+    Remove { slot: usize, url: String },
 }
+
+/// Bounds on what the New Tab page may send (it is untrusted input to Rust).
+const MAX_SHORTCUT_URL: usize = 2048;
+const MAX_SHORTCUT_TITLE: usize = 200;
 
 pub type EventQueue = Rc<RefCell<VecDeque<EngineEvent>>>;
 
@@ -358,6 +373,9 @@ pub struct Engine {
     /// The New Tab wallpaper as a `data:` URL (the page's origin is
     /// `about:blank`, which may not load `file://` images).
     wallpaper: Option<Rc<str>>,
+    /// Shortcut tiles and the weather card, as JSON for the page.
+    newtab_sites: Rc<str>,
+    newtab_weather: Rc<str>,
     viewport: Option<Viewport>,
     /// Tab whose webview is visible at the GTK level, if any.
     shown: Option<i32>,
@@ -414,6 +432,8 @@ impl Engine {
             newtab_token: scripts::session_token().into(),
             newtab_look,
             wallpaper: None,
+            newtab_sites: r#"{"tiles":[],"engine_icon":null}"#.into(),
+            newtab_weather: r#"{"state":"off"}"#.into(),
             viewport: None,
             shown: None,
             covered: false,
@@ -714,7 +734,14 @@ impl Engine {
     }
 
     fn start_html(&self) -> String {
-        scripts::start_page(&self.options.search_template, &self.newtab_look, self.wallpaper.as_deref(), &self.newtab_token)
+        scripts::start_page(
+            &self.options.search_template,
+            &self.newtab_look,
+            self.wallpaper.as_deref(),
+            &self.newtab_sites,
+            &self.newtab_weather,
+            &self.newtab_token,
+        )
     }
 
     /// Is tab `id` showing the built-in New Tab page?
@@ -735,8 +762,30 @@ impl Engine {
 
     /// Replace (or with `None` remove) the New Tab wallpaper, live.
     pub fn set_newtab_wallpaper(&mut self, wallpaper: Option<Rc<str>>) {
+        // Re-sending a multi-megabyte data URL for an unchanged image is pure cost.
+        if self.wallpaper == wallpaper {
+            return;
+        }
         self.wallpaper = wallpaper;
         self.run_on_start_pages(&scripts::set_wallpaper_script(&self.newtab_token, self.wallpaper.as_deref()));
+    }
+
+    /// Replace the shortcut tiles (a JSON array, see `app/newtab/sites.rs`), live.
+    pub fn set_newtab_sites(&mut self, json: Rc<str>) {
+        if *json == *self.newtab_sites {
+            return;
+        }
+        self.newtab_sites = json;
+        self.run_on_start_pages(&scripts::hook_script(&self.newtab_token, "sites", &self.newtab_sites));
+    }
+
+    /// Replace the weather card's state (JSON), live.
+    pub fn set_newtab_weather(&mut self, json: Rc<str>) {
+        if *json == *self.newtab_weather {
+            return;
+        }
+        self.newtab_weather = json;
+        self.run_on_start_pages(&scripts::hook_script(&self.newtab_token, "weather", &self.newtab_weather));
     }
 
     fn run_on_start_pages(&self, script: &str) {
@@ -1032,6 +1081,23 @@ impl Engine {
     }
 }
 
+/// `slot` of a shortcut message, if it is a valid grid slot.
+fn shortcut_slot(v: &serde_json::Value) -> Option<usize> {
+    let slot = v.get("slot")?.as_u64()? as usize;
+    (slot < crate::storage::topsites_db::MAX_SLOTS).then_some(slot)
+}
+
+/// `(url, title)` of a shortcut message: URLs over the limit are refused,
+/// titles are cut.
+fn shortcut_fields(v: &serde_json::Value) -> Option<(String, String)> {
+    let url = v.get("url")?.as_str()?.trim();
+    if url.is_empty() || url.len() > MAX_SHORTCUT_URL {
+        return None;
+    }
+    let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("").trim();
+    Some((url.to_string(), title.chars().take(MAX_SHORTCUT_TITLE).collect()))
+}
+
 fn parse_ipc(tab: i32, body: &str, token: &str, newtab_token: &str) -> Option<EngineEvent> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     let kind = v.get("type")?.as_str()?;
@@ -1048,6 +1114,30 @@ fn parse_ipc(tab: i32, body: &str, token: &str, newtab_token: &str) -> Option<En
             "dim" => NewTabAction::Dim(clamp_dim(v.get("value")?.as_f64()? as f32)),
             "choose-wallpaper" => NewTabAction::ChooseWallpaper,
             "reset-wallpaper" => NewTabAction::ResetWallpaper,
+            "rows" => NewTabAction::Rows(match v.get("value")?.as_u64()? {
+                n @ 1..=2 => n as u8,
+                _ => return None,
+            }),
+            "weather" => NewTabAction::Weather {
+                enabled: v.get("enabled")?.as_bool()?,
+                city: v.get("city")?.as_str()?.trim().chars().take(crate::config::NEWTAB_WEATHER_CITY_MAX).collect(),
+            },
+            "shortcut-add" => {
+                let (url, title) = shortcut_fields(&v)?;
+                NewTabAction::AddShortcut { url, title }
+            }
+            "shortcut-pin" => {
+                let (url, title) = shortcut_fields(&v)?;
+                NewTabAction::Pin { slot: shortcut_slot(&v)?, url, title }
+            }
+            "shortcut-unpin" => NewTabAction::Unpin { slot: shortcut_slot(&v)? },
+            "shortcut-remove" => {
+                let url = v.get("url")?.as_str()?;
+                if url.len() > MAX_SHORTCUT_URL {
+                    return None;
+                }
+                NewTabAction::Remove { slot: shortcut_slot(&v)?, url: url.to_string() }
+            }
             _ => return None,
         };
         return Some(EngineEvent::NewTab { tab, action });
@@ -1293,6 +1383,56 @@ mod tests {
             parse(r#"{"type":"prism-newtab","action":"choose-wallpaper","token":"nt"}"#),
             Some(EngineEvent::NewTab { action: NewTabAction::ChooseWallpaper, .. })
         ));
+    }
+
+    #[test]
+    fn newtab_shortcut_ipc_is_bounded() {
+        let parse = |body: &str| match parse_ipc(4, body, "abc", "nt") {
+            Some(EngineEvent::NewTab { action, .. }) => Some(action),
+            _ => None,
+        };
+        let msg = |action: &str, extra: &str| format!(r#"{{"type":"prism-newtab","token":"nt","action":"{action}"{extra}}}"#);
+
+        assert_eq!(parse(&msg("rows", r#","value":2"#)), Some(NewTabAction::Rows(2)));
+        assert_eq!(parse(&msg("rows", r#","value":3"#)), None);
+        assert_eq!(parse(&msg("rows", r#","value":0"#)), None);
+        assert_eq!(
+            parse(&msg("weather", r#","enabled":true,"city":"  Denizli ""#)),
+            Some(NewTabAction::Weather { enabled: true, city: "Denizli".into() })
+        );
+        let long_city = "x".repeat(300);
+        let Some(NewTabAction::Weather { city, .. }) = parse(&msg("weather", &format!(r#","enabled":false,"city":"{long_city}""#))) else {
+            panic!("weather")
+        };
+        assert_eq!(city.chars().count(), crate::config::NEWTAB_WEATHER_CITY_MAX);
+
+        assert_eq!(
+            parse(&msg("shortcut-add", r#","url":"github.com","title":"GH""#)),
+            Some(NewTabAction::AddShortcut { url: "github.com".into(), title: "GH".into() })
+        );
+        assert_eq!(
+            parse(&msg("shortcut-pin", r#","slot":15,"url":"https://a.test/","title":"A""#)),
+            Some(NewTabAction::Pin { slot: 15, url: "https://a.test/".into(), title: "A".into() })
+        );
+        assert_eq!(parse(&msg("shortcut-pin", r#","slot":16,"url":"https://a.test/""#)), None, "slot out of range");
+        assert_eq!(parse(&msg("shortcut-pin", r#","slot":-1,"url":"https://a.test/""#)), None);
+        assert_eq!(parse(&msg("shortcut-unpin", r#","slot":3"#)), Some(NewTabAction::Unpin { slot: 3 }));
+        assert_eq!(
+            parse(&msg("shortcut-remove", r#","slot":2,"url":"https://a.test/""#)),
+            Some(NewTabAction::Remove { slot: 2, url: "https://a.test/".into() })
+        );
+
+        let long_url = format!("https://a.test/{}", "p".repeat(MAX_SHORTCUT_URL));
+        assert_eq!(parse(&msg("shortcut-add", &format!(r#","url":"{long_url}""#))), None, "oversized URL");
+        assert_eq!(parse(&msg("shortcut-add", r#","url":"   ""#)), None, "empty URL");
+        let long_title = "t".repeat(500);
+        let Some(NewTabAction::AddShortcut { title, .. }) = parse(&msg("shortcut-add", &format!(r#","url":"a.test","title":"{long_title}""#))) else {
+            panic!("add")
+        };
+        assert_eq!(title.chars().count(), MAX_SHORTCUT_TITLE);
+
+        // A wrong token never gets through.
+        assert!(parse_ipc(4, r#"{"type":"prism-newtab","token":"abc","action":"shortcut-unpin","slot":0}"#, "abc", "nt").is_none());
     }
 
     /// Replays `transition` and tracks which containers are X-mapped.

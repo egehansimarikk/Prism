@@ -55,6 +55,10 @@ tempfile = "3"
 [build-dependencies]
 slint-build = "1.19"
 
+# Dependencies (rusqlite, reqwest, flate2, ...) are slow at opt-level 0; Prism's own code stays debuggable.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
