@@ -134,20 +134,65 @@ fn install_icon(data: &Path) {
 }
 
 fn write_desktop_entry() -> anyhow::Result<PathBuf> {
+    let data = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no XDG data dir"))?;
+    let path = write_entry_in(&data)?;
+    let _ = Command::new("update-desktop-database").arg(path.parent().unwrap_or(&data)).stderr(Stdio::null()).status();
+    Ok(path)
+}
+
+fn write_entry_in(data: &Path) -> anyhow::Result<PathBuf> {
     let exe = crate::system::updater::current_exe_path().ok_or_else(|| anyhow::anyhow!("cannot locate the Prism executable"))?;
     let exec = std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or(exe);
-    let data = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no XDG data dir"))?;
-    install_icon(&data);
+    install_icon(data);
     let dir = data.join("applications");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(DESKTOP_ID);
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Prism\nGenericName=Web Browser\nComment=Browse the web\n\
-         Exec=\"{}\" %u\nIcon=prism\nTerminal=false\nStartupWMClass=prism\nCategories=Network;WebBrowser;\n\
+         Exec=\"{}\" %u\nIcon=prism\nTerminal=false\nStartupNotify=true\nStartupWMClass={APP_ID}\nCategories=Network;WebBrowser;\n\
          MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\n",
         exec.display()
     );
     std::fs::write(&path, entry)?;
-    let _ = Command::new("update-desktop-database").arg(&dir).stderr(Stdio::null()).status();
     Ok(path)
+}
+
+/// The window's application id; it must match the desktop entry's name and `StartupWMClass`.
+pub const APP_ID: &str = "prism";
+
+/// Make sure the desktop shows Prism's icon: installs the entry and icons into the user's
+/// data folder when they are missing (best effort; a packaged entry is left alone).
+pub fn ensure_desktop_integration() {
+    let packaged = ["/usr/share/applications", "/usr/local/share/applications"].iter().any(|d| Path::new(d).join(DESKTOP_ID).exists());
+    let Some(data) = dirs::data_dir().filter(|_| !packaged) else { return };
+    if integration_missing(&data) {
+        match write_entry_in(&data) {
+            Ok(path) => {
+                let _ = Command::new("update-desktop-database").arg(path.parent().unwrap_or(&data)).stderr(Stdio::null()).status();
+            }
+            Err(err) => eprintln!("prism: the desktop entry could not be installed: {err:#}"),
+        }
+    }
+}
+
+fn integration_missing(data: &Path) -> bool {
+    !data.join("applications").join(DESKTOP_ID).is_file() || !data.join("icons/hicolor/256x256/apps/prism.png").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_entry_or_icon_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(integration_missing(dir.path()));
+        let path = write_entry_in(dir.path()).unwrap();
+        assert!(!integration_missing(dir.path()));
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("Icon=prism\n") && text.contains("StartupWMClass=prism\n"));
+        assert!(text.contains(&std::env::current_exe().unwrap().display().to_string()) || std::env::var_os("APPIMAGE").is_some());
+        std::fs::remove_file(dir.path().join("icons/hicolor/256x256/apps/prism.png")).unwrap();
+        assert!(integration_missing(dir.path()));
+    }
 }

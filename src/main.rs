@@ -73,6 +73,11 @@ fn select_backend(disable_gpu: bool) -> Result<()> {
     }
 }
 
+/// Install the desktop entry and icon if missing, off the start-up path.
+fn services_integration() {
+    std::thread::spawn(system::desktop::ensure_desktop_integration);
+}
+
 fn run(cli: Cli) -> Result<()> {
     // Chromium's DevTools pipe needs fds 3 and 4: before a window or file can take them.
     cef_engine::reserve_pipe()?;
@@ -92,7 +97,10 @@ fn run(cli: Cli) -> Result<()> {
     };
     let url = Some(cli.url.join(" ")).filter(|u| !u.trim().is_empty());
 
+    // Wayland app_id / X11 class: matches prism.desktop, so the shell finds the icon.
     select_backend(cli.disable_gpu)?;
+    slint::set_xdg_app_id(system::desktop::APP_ID).context("cannot set the application id")?;
+    services_integration();
 
     let services = services::init(profiles, &profile)?;
     let _ = services.profiles.set_last_used(&profile.id);
