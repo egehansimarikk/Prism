@@ -74,6 +74,7 @@ label.check { display:flex; align-items:center; gap:10px; padding:6px 0; }
 .swatches { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .swatch { width:32px; height:32px; border-radius:50%; padding:0; display:grid; place-items:center; font-size:18px; }
 .swatch[aria-pressed="true"] { box-shadow:0 0 0 2px var(--card), 0 0 0 4px var(--fg); }
+.avatar.big { width:56px; height:56px; font-size:28px; }
 .avatar { width:40px; height:40px; border-radius:50%; display:grid; place-items:center; font-size:20px; flex:none; }
 
 dialog { border:0; border-radius:24px; padding:24px; width:min(480px,calc(100vw - 32px)); max-height:calc(100vh - 48px); overflow:auto; background:var(--card-hi); color:var(--fg); box-shadow:0 8px 32px rgba(0,0,0,.35); }

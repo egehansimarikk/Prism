@@ -142,6 +142,26 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             on_ui_thread(App::refresh_profile);
             profile_list()
         }
+        "profiles/avatar" => {
+            let id = text(body, "id");
+            let picked = wait(
+                rfd::AsyncFileDialog::new()
+                    .set_title("Choose a profile picture")
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                    .set_directory(dirs::picture_dir().unwrap_or_default())
+                    .pick_file(),
+            );
+            if let Some(file) = picked {
+                services.profiles.set_avatar_from(id, file.path())?;
+                on_ui_thread(App::refresh_profile);
+            }
+            profile_list()
+        }
+        "profiles/avatar-reset" => {
+            services.profiles.reset_avatar(text(body, "id"))?;
+            on_ui_thread(App::refresh_profile);
+            profile_list()
+        }
         "profiles/delete" => {
             let id = text(body, "id");
             if id == services.profile_id {
@@ -382,7 +402,8 @@ fn profile_list() -> Result<Value> {
         .into_iter()
         .map(|p| {
             json!({ "current": p.id == services.profile_id, "open": services.profiles.in_use(&p.id), "default": p.id == profiles::DEFAULT_ID,
-                    "id": p.id, "name": p.name, "avatar": p.avatar, "color": p.color })
+                    "id": p.id, "name": p.name, "avatar": p.avatar, "color": p.color,
+                    "image": services.profiles.avatar_data_url(&p.id) })
         })
         .collect();
     Ok(json!({ "profiles": list, "avatars": profiles::AVATARS, "colors": profiles::COLORS }))

@@ -170,14 +170,34 @@ async function profiles() {
       draw();
       return box;
     };
+    let changed = false, image = profile?.image ?? null;
+    const preview = h("span", { class: "avatar big" });
+    const drawPreview = () => {
+      preview.style.background = image ? `center / cover url(${image})` : color;
+      preview.textContent = image ? "" : avatar;
+    };
+    const buttons = h("div", { class: "swatches" });
+    const drawButtons = () => buttons.replaceChildren(
+      button("Choose Custom Image…", async () => {
+        const fresh = (await api("profiles/avatar", { id: profile.id })).profiles.find((p) => p.id === profile.id);
+        if (fresh?.image !== image) changed = true;
+        image = fresh?.image ?? null; drawPreview(); drawButtons();
+      }, "text"),
+      image && button("Reset Avatar", async () => {
+        await api("profiles/avatar-reset", { id: profile.id });
+        changed = true; image = null; drawPreview(); drawButtons();
+      }, "text"));
+    drawPreview();
+    if (profile) drawButtons();
     const done = await dialog(profile ? "Edit profile" : "New profile", [field("Name", name),
+      profile && h("div", { class: "row" }, preview, buttons),
       pick(state.avatars, () => avatar, (v) => { avatar = v; }, (item) => ({ text: item })),
       pick(state.colors, () => color, (v) => { color = v; }, (item) => ({ style: `background:${item}` }))], "Save",
     () => api(profile ? "profiles/update" : "profiles/create", { id: profile?.id, name: name.value, avatar, color }));
-    if (done) await drawSection("profiles");
+    if (done || changed) await drawSection("profiles");
   };
   return [card(state.profiles.map((p) => h("div", { class: "row" },
-    h("span", { class: "avatar", style: `background:${p.color}` }, p.avatar), h("div", { class: "grow" }, h("div", { class: "title" }, p.name), h("div", { class: "sub" }, p.current ? "This window" : p.open ? "Open" : "")),
+    h("span", { class: "avatar", style: p.image ? `background:center / cover url(${p.image})` : `background:${p.color}` }, p.image ? "" : p.avatar), h("div", { class: "grow" }, h("div", { class: "title" }, p.name), h("div", { class: "sub" }, p.current ? "This window" : p.open ? "Open" : "")),
     !p.current && button("Open", () => api("profiles/open", { id: p.id })), button("Edit", () => edit(p), "text"),
     !p.current && !p.default && button("Delete", async () => {
       if (await confirm(`Delete ${p.name}?`, "Its bookmarks, history, passwords, extensions and sign-ins are deleted. This cannot be undone.", "Delete profile")) { await api("profiles/delete", { id: p.id }); await drawSection("profiles"); }

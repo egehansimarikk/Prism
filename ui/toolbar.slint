@@ -1,6 +1,7 @@
 import { Theme, Icons, Icon, IconButton, LinearProgress } from "theme.slint";
 import { Shell, Popover, ExtensionButton } from "state.slint";
 import { SiteIcon } from "tabs.slint";
+import { Avatar } from "avatar.slint";
 
 component Omnibox inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
@@ -222,14 +223,11 @@ export component Toolbar inherits Rectangle {
             accessible-role: button;
             accessible-label: "Profile " + Shell.profile.name;
             accessible-action-default => { Shell.command("profiles"); }
-            Rectangle {
-                width: 30px;
-                height: 30px;
-                border-radius: 15px;
-                background: Shell.profile.color;
-                border-width: profile-ta.has-hover || Shell.popover == Popover.profiles ? 2px : 0px;
-                border-color: Theme.on-surface;
-                Text { text: Shell.profile.avatar; font-size: 16px; }
+            Avatar {
+                entry: Shell.profile;
+                size: 30px;
+                glyph-size: 16px;
+                ring: profile-ta.has-hover || Shell.popover == Popover.profiles;
             }
             profile-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("profiles"); } }
         }

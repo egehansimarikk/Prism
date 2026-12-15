@@ -378,7 +378,7 @@ impl App {
 
     pub fn refresh_profile(&self) {
         let profile = self.services.profile();
-        self.shell().set_profile(menus::profile_row(&profile, true));
+        self.shell().set_profile(menus::profile_row(&self.services.profiles, &profile, true));
         let title = self.window_title();
         self.ui.set_window_title(title);
     }

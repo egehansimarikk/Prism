@@ -6,7 +6,7 @@ use super::strip::TabId;
 use super::{App, rgb};
 use crate::cef_engine::client::MenuContext;
 use crate::cef_engine::{View, ViewId};
-use crate::profiles::Profile;
+use crate::profiles::{Profile, Profiles};
 use crate::system::clipboard;
 use crate::ui::{Icons, MenuRow, Popover, ProfileRow};
 use cef::{ImplBrowserHost, ImplFrame};
@@ -23,8 +23,14 @@ pub enum Target {
     Extension(String),
 }
 
-pub fn profile_row(profile: &Profile, current: bool) -> ProfileRow {
+pub fn profile_row(profiles: &Profiles, profile: &Profile, current: bool) -> ProfileRow {
+    let picture = profiles.load_avatar(&profile.id).map(|rgba| {
+        let (w, h) = rgba.dimensions();
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), w, h))
+    });
     ProfileRow {
+        has_picture: picture.is_some(),
+        picture: picture.unwrap_or_default(),
         id: profile.id.as_str().into(),
         name: profile.name.as_str().into(),
         avatar: profile.avatar.as_str().into(),

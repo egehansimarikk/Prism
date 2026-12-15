@@ -1,0 +1,35 @@
+import { Theme } from "theme.slint";
+import { ProfileRow } from "state.slint";
+
+// A profile's picture in a circle: the uploaded image when there is one, else the preset glyph on its colour.
+export component Avatar inherits Rectangle {
+    in property <ProfileRow> entry;
+    in property <length> size: 32px;
+    in property <length> glyph-size: 17px;
+    in property <bool> ring: false;
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    clip: true;
+    background: root.entry.color;
+
+    if root.entry.has-picture: Image {
+        width: 100%;
+        height: 100%;
+        source: root.entry.picture;
+        image-fit: cover;
+    }
+    if !root.entry.has-picture: Text {
+        text: root.entry.avatar;
+        font-size: root.glyph-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // Drawn last so the picture cannot cover it.
+    Rectangle {
+        border-radius: root.size / 2;
+        border-width: root.ring ? 2px : 0px;
+        border-color: Theme.on-surface;
+    }
+}

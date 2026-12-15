@@ -134,7 +134,7 @@ impl App {
             "profiles" => {
                 if self.toggle_popover(Popover::Profiles) {
                     let current = self.services.profile_id.as_str();
-                    let rows = self.services.profiles.list().iter().map(|p| menus::profile_row(p, p.id == current)).collect();
+                    let rows = self.services.profiles.list().iter().map(|p| menus::profile_row(&self.services.profiles, p, p.id == current)).collect();
                     self.shell().set_profiles(super::model(rows));
                 }
             }

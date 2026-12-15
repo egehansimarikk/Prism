@@ -5,6 +5,7 @@
 //! A profile window is its own process started with `--profile <id>`, so
 //! several can be open side by side without sharing anything.
 
+pub mod avatar;
 pub mod backup;
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,9 @@ pub struct Profile {
     pub name: String,
     pub avatar: String,
     pub color: String,
+    /// File name of the uploaded picture inside the profile folder, when one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_avatar: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -72,8 +76,14 @@ impl Profiles {
         if !registry.profiles.iter().any(|p| p.id == DEFAULT_ID) {
             registry.profiles.insert(
                 0,
-                Profile { id: DEFAULT_ID.into(), name: "Personal".into(), avatar: AVATARS[0].into(), color: COLORS[0].into() },
+                Profile { id: DEFAULT_ID.into(), name: "Personal".into(), avatar: AVATARS[0].into(), color: COLORS[0].into(), custom_avatar: None },
             );
+        }
+        // A picture that is gone from disk is no picture.
+        for profile in &mut registry.profiles {
+            if profile.custom_avatar.is_some() && !self.avatar_path(&profile.id).is_file() {
+                profile.custom_avatar = None;
+            }
         }
         registry
     }
@@ -118,7 +128,7 @@ impl Profiles {
             .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
             .find(|id| !registry.profiles.iter().any(|p| p.id == *id) && !self.dir(id).exists())
             .ok_or_else(|| anyhow!("no free profile id"))?;
-        let profile = Profile { id, name, avatar: pick(avatar, &AVATARS), color: pick(color, &COLORS) };
+        let profile = Profile { id, name, avatar: pick(avatar, &AVATARS), color: pick(color, &COLORS), custom_avatar: None };
         std::fs::create_dir_all(self.dir(&profile.id))?;
         registry.profiles.push(profile.clone());
         self.save(&registry)?;

@@ -110,6 +110,9 @@ pub fn export(profile: &Profile, dir: &Path, db: &Database, vault: &Vault, passw
             files.push((name.clone(), dir.join(name)));
         }
     }
+    if profile.custom_avatar.is_some() && dir.join(super::avatar::FILE).is_file() {
+        files.push((super::avatar::FILE.into(), dir.join(super::avatar::FILE)));
+    }
     for (name, path) in files {
         add(&name, &std::fs::read(path)?)?;
     }
@@ -154,6 +157,7 @@ pub fn import(profiles: &Profiles, password: &str, file: &[u8]) -> Result<Profil
         bail!("This backup was made by a newer Prism.");
     }
     let database = read("prism.db")?;
+    let avatar = read(super::avatar::FILE).ok();
     let logins: Vec<Login> = serde_json::from_slice(&read("logins.json")?)?;
     let profile = profiles.create(&manifest.name, &manifest.avatar, &manifest.color)?;
     let dir = profiles.dir(&profile.id);
@@ -171,6 +175,10 @@ pub fn import(profiles: &Profiles, password: &str, file: &[u8]) -> Result<Profil
             }
             std::io::copy(&mut entry, &mut std::fs::File::create(target)?)?;
         }
+        if let Some(bytes) = &avatar {
+            // Re-encoded on the way in, so a hostile file cannot end up as the picture.
+            let _ = profiles.set_avatar_bytes(&profile.id, bytes);
+        }
         let db = Database::open(&dir.join("prism.db"))?;
         let vault = Vault::new(&profile.id, &dir, &db);
         vault.import(&db, &logins)?;
@@ -180,7 +188,7 @@ pub fn import(profiles: &Profiles, password: &str, file: &[u8]) -> Result<Profil
         let _ = profiles.delete(&profile.id);
         return Err(err);
     }
-    Ok(profile)
+    Ok(profiles.get(&profile.id).unwrap_or(profile))
 }
 
 #[cfg(test)]
@@ -201,6 +209,20 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_without_a_picture_restores_without_one() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(root.path().to_path_buf());
+        let source = profiles.create("Plain", "", "").unwrap();
+        let dir = profiles.dir(&source.id);
+        let db = Database::open(&dir.join("prism.db")).unwrap();
+        let vault = Vault::in_file(&dir, &db);
+        let file = root.path().join("p.prism-backup");
+        export(&source, &dir, &db, &vault, "correct horse", &file).unwrap();
+        let restored = import(&profiles, "correct horse", &std::fs::read(&file).unwrap()).unwrap();
+        assert!(restored.custom_avatar.is_none() && !profiles.avatar_path(&restored.id).exists());
+    }
+
+    #[test]
     fn a_backup_restores_into_a_new_profile() {
         let root = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(root.path().to_path_buf());
@@ -211,6 +233,12 @@ mod tests {
         db.set_setting("pinned", "[1]").unwrap();
         let vault = Vault::in_file(&dir, &db);
         vault.save(&db, "https://b.test", "me", "hunter2").unwrap();
+        let mut picture = image::RgbaImage::from_pixel(120, 80, image::Rgba([10, 200, 30, 255]));
+        picture.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
+        let mut encoded = Vec::new();
+        picture.write_to(&mut Cursor::new(&mut encoded), image::ImageFormat::Png).unwrap();
+        profiles.set_avatar_bytes(&source.id, &encoded).unwrap();
+        let source = profiles.get(&source.id).unwrap();
         std::fs::create_dir_all(dir.join("userscripts/scripts")).unwrap();
         std::fs::write(dir.join("userscripts/scripts/a.user.js"), "1").unwrap();
 
@@ -227,6 +255,10 @@ mod tests {
         assert_eq!(db.list_bookmarks("").unwrap()[0].url, "https://b.test/");
         assert_eq!(db.setting("pinned").unwrap().as_deref(), Some("[1]"));
         assert!(dir.join("userscripts/scripts/a.user.js").exists());
+        assert_eq!(restored.custom_avatar.as_deref(), Some("avatar.png"));
+        assert_eq!(std::fs::read(profiles.avatar_path(&restored.id)).unwrap(), std::fs::read(profiles.avatar_path(&source.id)).unwrap());
+        assert_eq!(profiles.load_avatar(&restored.id).unwrap(), profiles.load_avatar(&source.id).unwrap());
+        assert_eq!(profiles.get(&restored.id).unwrap().custom_avatar.as_deref(), Some("avatar.png"));
         let vault = Vault::new(&restored.id, &dir, &db);
         assert_eq!(vault.export(&db).unwrap()[0].password, "hunter2");
     }

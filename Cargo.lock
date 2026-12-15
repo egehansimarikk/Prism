@@ -3066,6 +3066,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -4648,6 +4649,7 @@ dependencies = [
  "futures-util",
  "glow 0.17.0",
  "hmac 0.12.1",
+ "image",
  "khronos-egl",
  "libc",
  "pbkdf2",

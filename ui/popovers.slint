@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog } from "theme.slint";
 import { Shell, Popover, MenuRow, PermissionRow } from "state.slint";
 import { SiteIcon } from "tabs.slint";
+import { Avatar } from "avatar.slint";
 import { WebSurface } from "page.slint";
 
 component Row inherits Rectangle {
@@ -194,7 +195,7 @@ component Profiles inherits Sheet {
                 padding-left: 16px;
                 padding-right: 16px;
                 spacing: 12px;
-                Rectangle { y: 8px; width: 32px; height: 32px; border-radius: 16px; background: row.color; Text { text: row.avatar; font-size: 17px; } }
+                Avatar { y: 8px; entry: row; size: 32px; glyph-size: 17px; }
                 Text { text: row.name; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: Theme.on-surface; }
                 if row.current: Icon { y: 14px; icon: Icons.check; tint: Theme.primary; }
             }
