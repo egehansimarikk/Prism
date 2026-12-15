@@ -199,6 +199,7 @@ impl App {
                 }
                 on_ui_thread(App::give_focus);
             }
+            WindowEvent::Resized(_) => on_ui_thread(App::geometry_changed),
             WindowEvent::ScaleFactorChanged { .. } => on_ui_thread(App::scale_changed),
             WindowEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(f64::from(self.ui.window().scale_factor()));

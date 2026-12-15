@@ -21,6 +21,7 @@ mod prompts;
 mod scripts;
 mod strip;
 mod tabs;
+mod window_state;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -98,6 +99,8 @@ pub struct App {
     quitting: Cell<bool>,
     /// Addresses from the command line or another start, until pages can be opened.
     waiting_urls: RefCell<Vec<String>>,
+    /// Restarted by every resize: the geometry is saved once the window settles.
+    geometry_timer: slint::Timer,
     /// Small writes that must not make the window wait for the database.
     writer: mpsc::Sender<Write>,
 }
@@ -199,10 +202,12 @@ pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWin
         session_pending: Cell::new(false),
         quitting: Cell::new(false),
         waiting_urls: RefCell::new(url.into_iter().collect()),
+        geometry_timer: slint::Timer::default(),
         writer,
     });
     APP.with(|a| drop(a.set(app.clone())));
 
+    app.restore_geometry();
     let shell = app.shell();
     shell.set_tabs(app.rows.clone().into());
     shell.set_panes(app.panes.clone().into());
@@ -511,11 +516,49 @@ impl App {
     }
 
     /// Close the window: save, let every page go, then leave the event loop.
+    /// Apply the remembered size and maximized state; call before the window is shown.
+    fn restore_geometry(&self) {
+        let stored = services::db().setting(window_state::KEY).ok().flatten();
+        let state = window_state::WindowState::load(stored.as_deref());
+        let window = self.ui.window();
+        window.set_size(slint::LogicalSize::new(state.width, state.height));
+        if state.maximized {
+            window.set_maximized(true);
+        }
+    }
+
+    /// Remember the window's size (only while it is a normal window) and whether it is maximized.
+    fn save_geometry(&self) {
+        let window = self.ui.window();
+        if window.is_fullscreen() {
+            return;
+        }
+        let maximized = window.is_maximized();
+        let stored = services::db().setting(window_state::KEY).ok().flatten();
+        let mut state = window_state::WindowState::load(stored.as_deref());
+        state.maximized = maximized;
+        if !maximized {
+            let size = window.size().to_logical(window.scale_factor());
+            state.width = size.width;
+            state.height = size.height;
+        }
+        let json = state.to_json();
+        self.write(move |db| drop(db.set_setting(window_state::KEY, &json)));
+    }
+
+    /// A resize or maximize happened: save once things have been quiet for a moment.
+    fn geometry_changed(&self) {
+        self.geometry_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(600), || {
+            with_app(App::save_geometry);
+        });
+    }
+
     fn quit(&self) {
         if self.quitting.replace(true) {
             return;
         }
         self.save_session();
+        self.save_geometry();
         let ratio = self.shell().get_split_ratio();
         self.write(move |db| drop(db.set_setting(SPLIT_KEY, &ratio.to_string())));
         let _ = self.ui.hide();

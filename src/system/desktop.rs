@@ -112,71 +112,103 @@ pub fn make_default_browser() -> anyhow::Result<()> {
 
 /// The app icon, installed next to a self-written desktop entry.
 const ICON_SVG: &[u8] = include_bytes!("../../assets/icons/prism.svg");
-const ICON_PNGS: [(u32, &[u8]); 5] = [
+const ICON_PNGS: [(u32, &[u8]); 6] = [
     (32, include_bytes!("../../assets/icons/prism-32x32.png")),
+    (48, include_bytes!("../../assets/icons/prism-48x48.png")),
     (64, include_bytes!("../../assets/icons/prism-64x64.png")),
     (128, include_bytes!("../../assets/icons/prism-128x128.png")),
     (256, include_bytes!("../../assets/icons/prism-256x256.png")),
     (512, include_bytes!("../../assets/icons/prism-512x512.png")),
 ];
 
-/// Install the `prism` icon into `<data>/icons/hicolor` (best effort).
-fn install_icon(data: &Path) {
+/// Write `bytes` to `path` unless it already holds exactly that; `true` when the file changed.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)?;
+    Ok(true)
+}
+
+/// Install the `prism` icon into `<data>/icons/hicolor` (best effort); `true` when a file changed.
+fn install_icon(data: &Path) -> bool {
     let hicolor = data.join("icons").join("hicolor");
     let mut files: Vec<(PathBuf, &[u8])> = vec![(hicolor.join("scalable/apps/prism.svg"), ICON_SVG)];
     files.extend(ICON_PNGS.iter().map(|(size, bytes)| (hicolor.join(format!("{size}x{size}/apps/prism.png")), *bytes)));
+    let mut changed = false;
     for (path, bytes) in files {
-        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, bytes));
-        if let Err(err) = written {
-            eprintln!("prism: could not install {}: {err}", path.display());
+        match write_if_changed(&path, bytes) {
+            Ok(did) => changed |= did,
+            Err(err) => eprintln!("prism: could not install {}: {err}", path.display()),
         }
     }
+    changed
 }
 
-fn write_desktop_entry() -> anyhow::Result<PathBuf> {
-    let data = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no XDG data dir"))?;
-    let path = write_entry_in(&data)?;
-    let _ = Command::new("update-desktop-database").arg(path.parent().unwrap_or(&data)).stderr(Stdio::null()).status();
-    Ok(path)
-}
-
-fn write_entry_in(data: &Path) -> anyhow::Result<PathBuf> {
+/// What the desktop entry's `Exec=` line launches.
+fn launcher_path() -> anyhow::Result<PathBuf> {
     let exe = crate::system::updater::current_exe_path().ok_or_else(|| anyhow::anyhow!("cannot locate the Prism executable"))?;
-    let exec = std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or(exe);
-    install_icon(data);
-    let dir = data.join("applications");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(DESKTOP_ID);
-    let entry = format!(
+    Ok(std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or(exe))
+}
+
+fn entry_text(exec: &Path) -> String {
+    format!(
         "[Desktop Entry]\nType=Application\nName=Prism\nGenericName=Web Browser\nComment=Browse the web\n\
          Exec=\"{}\" %u\nIcon=prism\nTerminal=false\nStartupNotify=true\nStartupWMClass={APP_ID}\nCategories=Network;WebBrowser;\n\
          MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\n",
         exec.display()
-    );
-    std::fs::write(&path, entry)?;
+    )
+}
+
+fn write_desktop_entry() -> anyhow::Result<PathBuf> {
+    let data = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no XDG data dir"))?;
+    let (path, changed) = sync_entry_in(&data, &launcher_path()?)?;
+    if changed {
+        refresh_caches(&data);
+    }
     Ok(path)
+}
+
+/// Bring the entry and icons under `data` up to date for a launcher at `exec`.
+/// Returns the entry's path and whether anything was newly written.
+fn sync_entry_in(data: &Path, exec: &Path) -> anyhow::Result<(PathBuf, bool)> {
+    let icons_changed = install_icon(data);
+    let path = data.join("applications").join(DESKTOP_ID);
+    let entry_changed = write_if_changed(&path, entry_text(exec).as_bytes())?;
+    Ok((path, icons_changed || entry_changed))
+}
+
+/// Tell the desktop about new files, silently and without waiting for it.
+fn refresh_caches(data: &Path) {
+    let data = data.to_path_buf();
+    std::thread::spawn(move || {
+        let quiet = |program: &str, args: &[&std::ffi::OsStr]| {
+            let _ = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        };
+        quiet("update-desktop-database", &[data.join("applications").as_os_str()]);
+        quiet("gtk-update-icon-cache", &["-f".as_ref(), "-t".as_ref(), data.join("icons/hicolor").as_os_str()]);
+        // Plasma keeps its own service cache; without this the icon can need a logout.
+        quiet("kbuildsycoca6", &[]);
+    });
 }
 
 /// The window's application id; it must match the desktop entry's name and `StartupWMClass`.
 pub const APP_ID: &str = "prism";
 
-/// Make sure the desktop shows Prism's icon: installs the entry and icons into the user's
-/// data folder when they are missing (best effort; a packaged entry is left alone).
+/// Make sure the desktop shows Prism's icon: keeps the entry (including `Exec=`, which follows
+/// the binary) and the icons in the user's data folder current (best effort; a packaged entry
+/// is left alone). Caches are refreshed in the background only when something was written.
 pub fn ensure_desktop_integration() {
     let packaged = ["/usr/share/applications", "/usr/local/share/applications"].iter().any(|d| Path::new(d).join(DESKTOP_ID).exists());
     let Some(data) = dirs::data_dir().filter(|_| !packaged) else { return };
-    if integration_missing(&data) {
-        match write_entry_in(&data) {
-            Ok(path) => {
-                let _ = Command::new("update-desktop-database").arg(path.parent().unwrap_or(&data)).stderr(Stdio::null()).status();
-            }
-            Err(err) => eprintln!("prism: the desktop entry could not be installed: {err:#}"),
-        }
+    match launcher_path().and_then(|exec| sync_entry_in(&data, &exec)) {
+        Ok((_, true)) => refresh_caches(&data),
+        Ok((_, false)) => {}
+        Err(err) => eprintln!("prism: the desktop entry could not be installed: {err:#}"),
     }
-}
-
-fn integration_missing(data: &Path) -> bool {
-    !data.join("applications").join(DESKTOP_ID).is_file() || !data.join("icons/hicolor/256x256/apps/prism.png").is_file()
 }
 
 #[cfg(test)]
@@ -184,15 +216,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_entry_or_icon_is_installed() {
+    fn entry_and_every_icon_size_are_installed() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(integration_missing(dir.path()));
-        let path = write_entry_in(dir.path()).unwrap();
-        assert!(!integration_missing(dir.path()));
+        let (path, changed) = sync_entry_in(dir.path(), Path::new("/opt/prism/prism")).unwrap();
+        assert!(changed);
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("Icon=prism\n") && text.contains("StartupWMClass=prism\n"));
-        assert!(text.contains(&std::env::current_exe().unwrap().display().to_string()) || std::env::var_os("APPIMAGE").is_some());
-        std::fs::remove_file(dir.path().join("icons/hicolor/256x256/apps/prism.png")).unwrap();
-        assert!(integration_missing(dir.path()));
+        assert!(text.contains("Exec=\"/opt/prism/prism\" %u\n"));
+        for size in [48, 128, 256, 512] {
+            assert!(dir.path().join(format!("icons/hicolor/{size}x{size}/apps/prism.png")).is_file(), "{size}");
+        }
+    }
+
+    #[test]
+    fn unchanged_files_are_not_rewritten_but_a_moved_binary_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = Path::new("/opt/prism/prism");
+        assert!(sync_entry_in(dir.path(), exec).unwrap().1);
+        assert!(!sync_entry_in(dir.path(), exec).unwrap().1);
+        let (path, changed) = sync_entry_in(dir.path(), Path::new("/home/me/bin/prism")).unwrap();
+        assert!(changed);
+        assert!(std::fs::read_to_string(path).unwrap().contains("Exec=\"/home/me/bin/prism\" %u\n"));
+    }
+
+    #[test]
+    fn a_deleted_icon_is_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = Path::new("/opt/prism/prism");
+        sync_entry_in(dir.path(), exec).unwrap();
+        std::fs::remove_file(dir.path().join("icons/hicolor/48x48/apps/prism.png")).unwrap();
+        assert!(sync_entry_in(dir.path(), exec).unwrap().1);
+        assert!(dir.path().join("icons/hicolor/48x48/apps/prism.png").is_file());
     }
 }
