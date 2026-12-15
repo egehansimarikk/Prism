@@ -11,6 +11,7 @@ mod capture;
 mod commands;
 mod engine_events;
 mod extensions;
+mod favicon;
 mod input;
 pub mod internal;
 mod logins;
@@ -37,6 +38,7 @@ use crate::cef_engine::{View, ViewId, cdp, surface};
 use crate::config::{Config, ThemeMode};
 use crate::extensions::manager::TabInfo;
 use crate::services::{self, Services};
+use crate::system::tab_icons;
 use crate::storage::db::Database;
 use crate::ui::{AppWindow, Frame, Pane, Popover, Shell, TabRow, Theme};
 
@@ -89,6 +91,8 @@ pub struct App {
     toast_action: RefCell<Option<ToastAction>>,
     toast_number: Cell<u32>,
     icons: RefCell<HashMap<String, Option<slint::Image>>>,
+    /// Tab icons by origin, from the database or the page.
+    tab_icons: RefCell<HashMap<String, slint::Image>>,
     extension_icons: RefCell<HashMap<String, slint::Image>>,
     system_dark: Cell<Option<bool>>,
     update: RefCell<Option<String>>,
@@ -193,6 +197,7 @@ pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWin
         toast_action: RefCell::default(),
         toast_number: Cell::new(0),
         icons: RefCell::default(),
+        tab_icons: RefCell::default(),
         extension_icons: RefCell::default(),
         system_dark: Cell::new(None),
         update: RefCell::default(),
@@ -628,6 +633,8 @@ impl App {
                         title: label.into(),
                         icon: tab.icon.clone().unwrap_or_default(),
                         has_icon: tab.icon.is_some(),
+                        internal: tab_icons::is_internal(&tab.url),
+                        pending: tab.icon.is_none() && tab.icon_pending,
                         active: id == strip.active,
                         shown: shown.contains(&id),
                         loading: tab.loading,
@@ -720,6 +727,9 @@ impl App {
 
     /// The cached icon of a site.
     fn icon_of(&self, url: &str) -> Option<slint::Image> {
+        if let Some(icon) = self.stored_tab_icon(url) {
+            return Some(icon);
+        }
         let host = services::host_of(url);
         if host.is_empty() {
             return None;

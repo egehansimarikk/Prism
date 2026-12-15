@@ -56,7 +56,8 @@ pub enum EngineEvent {
     Loading { view: ViewId, loading: bool, back: bool, forward: bool },
     Progress { view: ViewId, progress: f64 },
     Loaded { view: ViewId, url: String, status: i32 },
-    Icon { view: ViewId, width: u32, height: u32, rgba: Vec<u8>, png: Vec<u8> },
+    /// The icon URLs the page advertises.
+    FaviconUrls { view: ViewId, urls: Vec<String> },
     Status { view: ViewId, text: String },
     Tooltip { view: ViewId, text: String },
     Cursor { view: ViewId, cursor: Cursor },
@@ -232,31 +233,6 @@ fn cursor(kind: CursorType) -> Cursor {
     }
 }
 
-wrap_download_image_callback! {
-    struct IconFetched {
-        view: View,
-    }
-
-    impl DownloadImageCallback {
-        fn on_download_image_finished(&self, _image_url: Option<&CefString>, _status: i32, image: Option<&mut Image>) {
-            let Some(image) = image else { return };
-            let (mut width, mut height) = (0, 0);
-            let bytes = |value: Option<BinaryValue>| {
-                let value = value?;
-                let mut out = vec![0u8; value.size()];
-                let read = value.data(Some(&mut out), 0);
-                out.truncate(read);
-                Some(out)
-            };
-            let rgba = bytes(image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::POSTMULTIPLIED, Some(&mut width), Some(&mut height)));
-            let Some(rgba) = rgba.filter(|b| width > 0 && height > 0 && b.len() == width as usize * height as usize * 4) else { return };
-            let (mut w, mut h) = (0, 0);
-            let png = bytes(image.as_png(1.0, 1, Some(&mut w), Some(&mut h))).unwrap_or_default();
-            emit(EngineEvent::Icon { view: self.view.id, width: width as u32, height: height as u32, rgba, png });
-        }
-    }
-}
-
 wrap_display_handler! {
     struct Display {
         view: View,
@@ -285,14 +261,10 @@ wrap_display_handler! {
             emit(EngineEvent::Title { view: self.view.id, title: opt_text(title) });
         }
 
-        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
-            let (Some(host), Some(urls)) = (browser.and_then(|b| b.host()), icon_urls) else { return };
+        fn on_favicon_urlchange(&self, _browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            let Some(urls) = icon_urls else { return };
             let urls: Vec<String> = std::mem::take(urls).into_iter().map(|u| u.to_string()).collect();
-            // SVG icons cannot be decoded by the image service; prefer anything else.
-            let pick = urls.iter().find(|u| !u.contains(".svg") && !u.starts_with("data:image/svg")).or(urls.first());
-            if let Some(url) = pick {
-                host.download_image(Some(&url.as_str().into()), 1, 32, 0, Some(&mut IconFetched::new(self.view.clone())));
-            }
+            emit(EngineEvent::FaviconUrls { view: self.view.id, urls });
         }
 
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {

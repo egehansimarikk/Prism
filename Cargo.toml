@@ -41,7 +41,7 @@ regex = "1"
 toml = "1"
 semver = "1"
 # Custom profile pictures: decode, square-crop, resize, re-encode.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # Brave's filter engine: EasyList syntax, cosmetic rules, scriptlets.

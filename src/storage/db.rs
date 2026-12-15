@@ -12,10 +12,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
+/// 6: tab icons (`favicons`, `favicon_db`).
 /// 5: settings, session, site settings, credentials and Chromium extensions (`browser_db`).
 /// 4: New Tab shortcuts (`newtab_pins`, `newtab_hidden`).
 /// 2: userscripts and user styles (`extensions`, `extension_values`).
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS history (
@@ -150,6 +151,7 @@ impl Database {
         conn.execute_batch(super::extensions_db::SCHEMA).context("cannot create the extensions schema")?;
         conn.execute_batch(super::browser_db::SCHEMA).context("cannot create the browser schema")?;
         conn.execute_batch(super::topsites_db::SCHEMA).context("cannot create the New Tab shortcuts schema")?;
+        conn.execute_batch(super::favicon_db::SCHEMA).context("cannot create the favicon schema")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

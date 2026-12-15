@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use cef::*;
-use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
+use slint::ComponentHandle;
 
 use super::strip::{Certificate, Tab, TabId};
 use super::{App, NEW_TAB, later, on_ui_thread, with_app};
@@ -22,7 +22,7 @@ fn is_web(url: &str) -> bool {
 
 impl App {
     /// Change the tab showing `view`; false if there is none (any more).
-    fn tab_of(&self, view: ViewId, f: impl FnOnce(&mut Tab)) -> Option<TabId> {
+    pub(super) fn tab_of(&self, view: ViewId, f: impl FnOnce(&mut Tab)) -> Option<TabId> {
         let mut strip = self.strip.borrow_mut();
         let tab = strip.by_view(view)?;
         f(tab);
@@ -68,6 +68,10 @@ impl App {
                         t.crashed = false;
                     }
                 });
+                if !loading {
+                    // Most pages have advertised an icon by now; the rest get /favicon.ico.
+                    later(Duration::from_millis(1500), move |app| app.icon_fallback(view));
+                }
                 self.sync_tabs();
                 self.sync_page();
             }
@@ -79,25 +83,7 @@ impl App {
                 }
             }
             EngineEvent::Loaded { view, url, status } => self.loaded(view, &url, status),
-            EngineEvent::Icon { view, width, height, rgba, png } => {
-                let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
-                let icon = slint::Image::from_rgba8(buffer);
-                let mut host = String::new();
-                self.tab_of(view, |t| {
-                    t.icon = Some(icon.clone());
-                    host = services::host_of(&t.url);
-                });
-                if !host.is_empty() {
-                    let known = self.icons.borrow_mut().insert(host.clone(), Some(icon)).flatten().is_some();
-                    if !known {
-                        self.refresh_bookmarks();
-                    }
-                    self.services.runtime.spawn_blocking(move || {
-                        let _ = crate::system::favicons::store(&crate::system::favicons::cache_dir(), &host, &png);
-                    });
-                }
-                self.sync_tabs();
-            }
+            EngineEvent::FaviconUrls { view, urls } => self.favicon_urls(view, &urls),
             EngineEvent::Status { view, text } => {
                 self.tab_of(view, |t| t.status.clone_from(&text));
                 if self.active_view().is_some_and(|v| v.id == view) {
@@ -204,6 +190,8 @@ impl App {
             before = std::mem::replace(&mut t.url, url.to_string());
             loading = t.loading;
             if services::host_of(&before) != services::host_of(url) {
+                t.icon_pending = icon.is_none() && is_web(url);
+                t.icon_url = None;
                 t.icon = icon;
                 t.title.clear();
                 t.blocked_popup = None;

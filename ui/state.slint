@@ -9,6 +9,10 @@ export struct TabRow {
     initial: string,
     icon: image,
     has-icon: bool,
+    // A Prism page: shows the Prism logo.
+    internal: bool,
+    // The site's icon is on its way: shows a globe until it arrives.
+    pending: bool,
     active: bool,
     // Shown in the other half of a split view.
     shown: bool,

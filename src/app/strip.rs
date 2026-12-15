@@ -30,6 +30,10 @@ pub struct Tab {
     pub url: String,
     pub title: String,
     pub icon: Option<slint::Image>,
+    /// An icon is being looked for: the tab shows a globe, not a letter.
+    pub icon_pending: bool,
+    /// The icon URL being fetched, or already shown, for this page.
+    pub icon_url: Option<String>,
     pub pinned: bool,
     pub muted: bool,
     pub group: Option<GroupId>,
@@ -78,6 +82,8 @@ impl Tab {
             url: url.to_string(),
             title: String::new(),
             icon: None,
+            icon_pending: false,
+            icon_url: None,
             pinned: false,
             muted: false,
             group: None,
