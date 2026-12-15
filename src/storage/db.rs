@@ -1,8 +1,8 @@
-//! SQLite browser database (`~/.local/share/prism/prism.db`): history,
-//! bookmarks, downloads and per-site permissions (userscript tables: `extensions_db.rs`).
+//! History, bookmarks and downloads of one profile. The other tables live in
+//! `browser_db`, `extensions_db` and `topsites_db`.
 //!
-//! All access happens on the UI thread; every query here is an indexed
-//! lookup or a short bounded scan, well under a frame.
+//! The connection sits behind one mutex (`services::db()`); every query here
+//! is an indexed lookup or a short bounded scan.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,10 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
+/// 5: settings, session, site settings, credentials and Chromium extensions (`browser_db`).
 /// 4: New Tab shortcuts (`newtab_pins`, `newtab_hidden`).
-/// 3: filter lists, the pause-blocking list and container extensions (`filters_db`).
 /// 2: userscripts and user styles (`extensions`, `extension_values`).
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS history (
@@ -46,13 +46,6 @@ CREATE TABLE IF NOT EXISTS downloads (
     state          TEXT    NOT NULL DEFAULT 'in_progress'
                    CHECK (state IN ('in_progress', 'completed', 'failed', 'canceled')),
     started_at     INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS site_permissions (
-    origin            TEXT PRIMARY KEY,
-    notifications     INTEGER NOT NULL DEFAULT 0,
-    autoplay          INTEGER NOT NULL DEFAULT 1,
-    AllowMixedContent INTEGER NOT NULL DEFAULT 0
 );
 "#;
 
@@ -119,36 +112,6 @@ pub struct DownloadRecord {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SitePermissions {
-    pub notifications: bool,
-    pub autoplay: bool,
-    pub allow_mixed_content: bool,
-}
-
-impl Default for SitePermissions {
-    fn default() -> Self {
-        Self { notifications: false, autoplay: true, allow_mixed_content: false }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Permission {
-    Notifications,
-    Autoplay,
-    AllowMixedContent,
-}
-
-impl Permission {
-    fn column(self) -> &'static str {
-        match self {
-            Self::Notifications => "notifications",
-            Self::Autoplay => "autoplay",
-            Self::AllowMixedContent => "AllowMixedContent",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionKind {
     History,
     Bookmark,
@@ -166,13 +129,6 @@ pub struct Database {
 }
 
 impl Database {
-    pub fn default_path() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from(".local/share"))
-            .join("prism")
-            .join("prism.db")
-    }
-
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -192,7 +148,7 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("cannot create schema")?;
         conn.execute_batch(super::extensions_db::SCHEMA).context("cannot create the extensions schema")?;
-        conn.execute_batch(super::filters_db::SCHEMA).context("cannot create the filter-list schema")?;
+        conn.execute_batch(super::browser_db::SCHEMA).context("cannot create the browser schema")?;
         conn.execute_batch(super::topsites_db::SCHEMA).context("cannot create the New Tab shortcuts schema")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version < SCHEMA_VERSION {
@@ -424,44 +380,6 @@ impl Database {
             .conn
             .execute("DELETE FROM downloads WHERE started_at >= ?1 AND state <> 'in_progress'", params![since])?)
     }
-
-    // ---------------- Site permissions ----------------
-
-    pub fn permissions(&self, origin: &str) -> Result<SitePermissions> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT notifications, autoplay, AllowMixedContent FROM site_permissions WHERE origin = ?1",
-                params![origin],
-                |r| {
-                    Ok(SitePermissions {
-                        notifications: r.get::<_, i64>(0)? != 0,
-                        autoplay: r.get::<_, i64>(1)? != 0,
-                        allow_mixed_content: r.get::<_, i64>(2)? != 0,
-                    })
-                },
-            )
-            .optional()?
-            .unwrap_or_default())
-    }
-
-    pub fn set_permission(&self, origin: &str, permission: Permission, value: bool) -> Result<()> {
-        let defaults = SitePermissions::default();
-        self.conn.execute(
-            "INSERT OR IGNORE INTO site_permissions (origin, notifications, autoplay, AllowMixedContent)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![origin, defaults.notifications, defaults.autoplay, defaults.allow_mixed_content],
-        )?;
-        // Column names come from a fixed enum, never from user input.
-        let sql = format!("UPDATE site_permissions SET {} = ?2 WHERE origin = ?1", permission.column());
-        self.conn.execute(&sql, params![origin, value])?;
-        Ok(())
-    }
-
-    pub fn clear_permissions(&self, origin: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM site_permissions WHERE origin = ?1", params![origin])?;
-        Ok(())
-    }
 }
 
 fn row_to_bookmark(r: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
@@ -552,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn downloads_and_permissions() {
+    fn downloads_are_kept_while_running() {
         let db = Database::open_in_memory().unwrap();
         let id = db.insert_download("a.zip", "https://x/a.zip", Path::new("/tmp/a.zip"), 10).unwrap();
         db.update_download(id, 10, 10, DownloadState::Completed).unwrap();
@@ -564,13 +482,6 @@ mod tests {
         assert!(!db.delete_download(id).unwrap());
         db.update_download(running, 3, 10, DownloadState::Canceled).unwrap();
         assert_eq!(db.clear_finished_downloads().unwrap(), 1);
-
-        let o = "https://site.test";
-        assert_eq!(db.permissions(o).unwrap(), SitePermissions::default());
-        db.set_permission(o, Permission::Notifications, true).unwrap();
-        db.set_permission(o, Permission::Autoplay, false).unwrap();
-        let p = db.permissions(o).unwrap();
-        assert!(p.notifications && !p.autoplay && !p.allow_mixed_content);
     }
 
     #[test]

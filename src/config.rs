@@ -1,17 +1,10 @@
-//! Unified persistent configuration: `~/.config/prism/config.toml`.
+//! The settings of one profile, stored as JSON in its database.
 //!
-//! Older releases stored the theme in `~/.config/prism/theme` and the container
-//! rules in `~/.config/prism/hybrid-router.json`. [`Config::load`] folds those
-//! into the TOML file on first start and renames them to `*.migrated`.
-//! Saves are atomic: write a sibling temp file, fsync, `rename(2)`.
+//! Every field has a default that needs no attention: blocking, cookie-banner
+//! rejection, https upgrades, session restore and tab sleeping are on.
 
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-
-use crate::browser::hybrid_router::DEFAULT_DOMAINS;
+use std::path::PathBuf;
 
 /// Built-in search engines (`%s` is replaced by the URL-encoded query).
 pub const SEARCH_ENGINES: [(&str, &str); 6] = [
@@ -32,8 +25,8 @@ pub const ZOOM_LEVELS: [f64; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupMode {
-    #[default]
     NewTab,
+    #[default]
     Restore,
     Custom,
 }
@@ -63,7 +56,7 @@ impl Default for General {
         Self {
             search_engine_name: SEARCH_ENGINES[0].0.into(),
             search_engine_url: SEARCH_ENGINES[0].1.into(),
-            startup_mode: StartupMode::NewTab,
+            startup_mode: StartupMode::Restore,
             homepage_url: String::new(),
             show_home_button: false,
             show_bookmarks_bar: true,
@@ -148,6 +141,9 @@ pub struct Appearance {
     pub newtab_weather_enabled: bool,
     /// City for the weather card.
     pub newtab_weather_city: String,
+    /// Tabs in a side panel instead of a strip.
+    pub vertical_tabs: bool,
+    pub vertical_tabs_width: u32,
 }
 
 /// Default weather city and its length cap.
@@ -167,6 +163,8 @@ impl Default for Appearance {
             newtab_shortcut_rows: 1,
             newtab_weather_enabled: false,
             newtab_weather_city: NEWTAB_WEATHER_CITY_DEFAULT.into(),
+            vertical_tabs: false,
+            vertical_tabs_width: 260,
         }
     }
 }
@@ -175,14 +173,73 @@ impl Default for Appearance {
 #[serde(default)]
 pub struct Privacy {
     pub adblock_enabled: bool,
-    pub https_only: bool,
+    /// Answer "reject" to cookie banners and hide the ones without that choice.
+    pub reject_cookie_banners: bool,
+    /// Try https first; fall back to http when a site does not offer it.
+    pub https_upgrade: bool,
     pub do_not_track: bool,
+    pub block_third_party_cookies: bool,
     pub clear_on_exit: bool,
+    /// Filter lists switched on or off by the user, by list id.
+    pub lists: std::collections::BTreeMap<String, bool>,
+    pub custom_filters: String,
 }
 
 impl Default for Privacy {
     fn default() -> Self {
-        Self { adblock_enabled: true, https_only: false, do_not_track: false, clear_on_exit: false }
+        Self {
+            adblock_enabled: true,
+            reject_cookie_banners: true,
+            https_upgrade: true,
+            do_not_track: false,
+            block_third_party_cookies: false,
+            clear_on_exit: false,
+            lists: Default::default(),
+            custom_filters: String::new(),
+        }
+    }
+}
+
+/// Memory saver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tabs {
+    pub sleep_enabled: bool,
+    pub sleep_minutes: u32,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self { sleep_enabled: true, sleep_minutes: 30 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Passwords {
+    pub offer_to_save: bool,
+    pub autofill: bool,
+}
+
+impl Default for Passwords {
+    fn default() -> Self {
+        Self { offer_to_save: true, autofill: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reader {
+    pub font_size: u32,
+    /// Column width in characters.
+    pub width: u32,
+    /// `light`, `sepia` or `dark`.
+    pub theme: String,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Self { font_size: 19, width: 68, theme: "sepia".into() }
     }
 }
 
@@ -204,29 +261,6 @@ impl Default for Downloads {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Hybrid {
-    pub auto_redirect_domains: Vec<String>,
-    /// Show an "Open in container" banner instead of launching automatically.
-    pub prompt_before_handoff: bool,
-    /// Explicit Chromium-family binary; `None` means auto-detect.
-    pub custom_container_binary: Option<String>,
-    /// Extra flags for the container browser (carried over from hybrid-router.json).
-    pub extra_args: Vec<String>,
-}
-
-impl Default for Hybrid {
-    fn default() -> Self {
-        Self {
-            auto_redirect_domains: DEFAULT_DOMAINS.iter().map(|d| d.to_string()).collect(),
-            prompt_before_handoff: false,
-            custom_container_binary: None,
-            extra_args: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct EngineConfig {
     pub hardware_acceleration: bool,
     pub custom_user_agent: Option<String>,
@@ -238,22 +272,20 @@ impl Default for EngineConfig {
     }
 }
 
-/// Global switches of the extension system; each item's own state lives in `prism.db`.
+/// Global switches of the extension system; each item's own state lives in the database.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Extensions {
     pub userscripts_enabled: bool,
     pub userstyles_enabled: bool,
-    /// Offer to install `*.user.js` / `*.user.css` links instead of showing their source.
-    pub install_from_web: bool,
-    /// Subscribed filter lists are re-downloaded after this many hours
-    /// (sooner if a list's own `! Expires:` says so).
-    pub filter_update_interval_hours: u32,
+    pub auto_update: bool,
+    /// Show "Load unpacked" in prism://extensions.
+    pub developer_mode: bool,
 }
 
 impl Default for Extensions {
     fn default() -> Self {
-        Self { userscripts_enabled: true, userstyles_enabled: true, install_from_web: true, filter_update_interval_hours: 96 }
+        Self { userscripts_enabled: true, userstyles_enabled: true, auto_update: true, developer_mode: false }
     }
 }
 
@@ -263,88 +295,56 @@ pub struct Config {
     pub general: General,
     pub appearance: Appearance,
     pub privacy: Privacy,
+    pub tabs: Tabs,
+    pub passwords: Passwords,
     pub downloads: Downloads,
-    pub hybrid: Hybrid,
+    pub reader: Reader,
     pub engine: EngineConfig,
     pub extensions: Extensions,
 }
 
 impl Config {
-    pub fn dir() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".config")).join("prism")
+    /// Settings saved by this version, or defaults for anything unreadable.
+    pub fn from_json(text: &str) -> Self {
+        serde_json::from_str::<Config>(text).unwrap_or_default().normalized()
     }
 
-    pub fn path() -> PathBuf {
-        Self::dir().join("config.toml")
+    /// Carry over what still applies from the pre-CEF `config.toml`.
+    pub fn from_legacy_toml(text: &str) -> Self {
+        let mut config: Config = toml::from_str(text).unwrap_or_default();
+        // Restoring the session became the default; the old default was never a choice.
+        if config.general.startup_mode == StartupMode::NewTab {
+            config.general.startup_mode = StartupMode::Restore;
+        }
+        config.normalized()
     }
 
-    /// Load (or create and migrate) the user's configuration. Never fails:
-    /// an unreadable file is backed up and replaced with defaults.
-    pub fn load() -> Self {
-        Self::load_from(&Self::dir())
-    }
-
-    pub fn load_from(dir: &Path) -> Self {
-        let path = dir.join("config.toml");
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            match toml::from_str::<Config>(&text) {
-                Ok(cfg) => return cfg.normalized(),
-                Err(err) => {
-                    eprintln!("prism: {} is invalid ({err}); starting from defaults", path.display());
-                    let _ = std::fs::rename(&path, dir.join("config.toml.invalid"));
+    /// Merge `patch` (a partial JSON object) into these settings.
+    pub fn patched(&self, patch: &serde_json::Value) -> Option<Self> {
+        fn merge(into: &mut serde_json::Value, patch: &serde_json::Value) -> bool {
+            match (into, patch) {
+                (serde_json::Value::Object(into), serde_json::Value::Object(patch)) => {
+                    patch.iter().all(|(k, v)| match into.get_mut(k) {
+                        Some(slot) => merge(slot, v),
+                        None => {
+                            into.insert(k.clone(), v.clone());
+                            true
+                        }
+                    })
+                }
+                (into, patch) => {
+                    *into = patch.clone();
+                    true
                 }
             }
         }
-        let mut cfg = Config::default();
-        let migrated = cfg.migrate_legacy(dir);
-        if let Err(err) = cfg.save_to(dir) {
-            eprintln!("prism: could not write {}: {err:#}", path.display());
-        } else if migrated {
-            for legacy in ["theme", "hybrid-router.json"] {
-                let old = dir.join(legacy);
-                if old.exists() {
-                    let _ = std::fs::rename(&old, dir.join(format!("{legacy}.migrated")));
-                }
-            }
-        }
-        cfg
+        let mut value = serde_json::to_value(self).ok()?;
+        merge(&mut value, patch);
+        serde_json::from_value::<Config>(value).ok().map(Self::normalized)
     }
 
-    /// Fold pre-0.2 files into this config. Returns true if anything was found.
-    fn migrate_legacy(&mut self, dir: &Path) -> bool {
-        let mut found = false;
-        if let Ok(theme) = std::fs::read_to_string(dir.join("theme")) {
-            found = true;
-            self.appearance.theme_mode = match theme.trim() {
-                "light" => ThemeMode::Light,
-                "dark" => ThemeMode::Dark,
-                _ => ThemeMode::System,
-            };
-        }
-        if let Ok(text) = std::fs::read_to_string(dir.join("hybrid-router.json")) {
-            #[derive(Deserialize)]
-            struct Legacy {
-                #[serde(default)]
-                domains: Option<Vec<String>>,
-                #[serde(default)]
-                auto_handoff_on_detection: Option<bool>,
-                #[serde(default)]
-                extra_args: Option<Vec<String>>,
-            }
-            if let Ok(legacy) = serde_json::from_str::<Legacy>(&text) {
-                found = true;
-                if let Some(d) = legacy.domains {
-                    self.hybrid.auto_redirect_domains = d;
-                }
-                if let Some(auto) = legacy.auto_handoff_on_detection {
-                    self.hybrid.prompt_before_handoff = !auto;
-                }
-                if let Some(a) = legacy.extra_args {
-                    self.hybrid.extra_args = a;
-                }
-            }
-        }
-        found
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
     }
 
     fn normalized(mut self) -> Self {
@@ -368,27 +368,11 @@ impl Config {
             appearance.newtab_theme = NewTabTheme::Default;
         }
         self.engine.custom_user_agent = self.engine.custom_user_agent.filter(|ua| !ua.trim().is_empty());
-        self.hybrid.custom_container_binary = self.hybrid.custom_container_binary.filter(|b| !b.trim().is_empty());
+        self.tabs.sleep_minutes = self.tabs.sleep_minutes.clamp(1, 24 * 60);
+        self.appearance.vertical_tabs_width = self.appearance.vertical_tabs_width.clamp(160, 480);
+        self.reader.font_size = self.reader.font_size.clamp(12, 36);
+        self.reader.width = self.reader.width.clamp(40, 120);
         self
-    }
-
-    pub fn save(&self) -> Result<()> {
-        self.save_to(&Self::dir())
-    }
-
-    pub fn save_to(&self, dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-        let text = toml::to_string_pretty(self).context("cannot serialise config")?;
-        let path = dir.join("config.toml");
-        let tmp = dir.join(".config.toml.tmp");
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(b"# Prism configuration. Edited by Settings; safe to edit by hand while Prism is closed.\n\n")?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &path).with_context(|| format!("cannot replace {}", path.display()))?;
-        Ok(())
     }
 
     /// Build a search URL for `query` from the configured template.
@@ -405,18 +389,6 @@ impl Config {
             .unwrap_or(SEARCH_ENGINES.len())
     }
 
-    pub fn zoom_index(&self) -> usize {
-        nearest_zoom_index(self.appearance.default_zoom)
-    }
-}
-
-pub fn nearest_zoom_index(zoom: f64) -> usize {
-    ZOOM_LEVELS
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - zoom).abs().total_cmp(&(b.1 - zoom).abs()))
-        .map(|(i, _)| i)
-        .unwrap_or(5)
 }
 
 /// `#RRGGBB` → (r, g, b).
@@ -434,94 +406,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_and_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::load_from(dir.path());
-        assert_eq!(cfg, Config::default());
-        cfg.privacy.https_only = true;
-        cfg.engine.custom_user_agent = Some("Test/1".into());
-        cfg.save_to(dir.path()).unwrap();
-        let again = Config::load_from(dir.path());
-        assert!(again.privacy.https_only);
-        assert_eq!(again.engine.custom_user_agent.as_deref(), Some("Test/1"));
+    fn defaults_protect_without_setup() {
+        let c = Config::default();
+        assert!(c.privacy.adblock_enabled && c.privacy.reject_cookie_banners && c.privacy.https_upgrade);
+        assert!(c.tabs.sleep_enabled && c.tabs.sleep_minutes == 30);
+        assert_eq!(c.general.startup_mode, StartupMode::Restore);
+        assert!(c.passwords.offer_to_save && c.engine.hardware_acceleration);
     }
 
     #[test]
-    fn migrates_legacy_files() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("theme"), "light\n").unwrap();
-        std::fs::write(
-            dir.path().join("hybrid-router.json"),
-            r#"{"domains":["example.org"],"auto_handoff_on_detection":false,"extra_args":["--x"]}"#,
-        )
-        .unwrap();
-        let cfg = Config::load_from(dir.path());
-        assert_eq!(cfg.appearance.theme_mode, ThemeMode::Light);
-        assert_eq!(cfg.hybrid.auto_redirect_domains, vec!["example.org".to_string()]);
-        assert!(cfg.hybrid.prompt_before_handoff);
-        assert!(dir.path().join("config.toml").exists());
-        assert!(dir.path().join("theme.migrated").exists());
-        assert!(!dir.path().join("hybrid-router.json").exists());
+    fn json_round_trips_and_bad_input_falls_back() {
+        let mut c = Config::default();
+        c.general.homepage_url = "https://example.com".into();
+        assert_eq!(Config::from_json(&c.to_json()), c);
+        assert_eq!(Config::from_json("{nonsense"), Config::default());
+        assert_eq!(Config::from_json("{}"), Config::default());
     }
 
     #[test]
-    fn partial_file_and_search() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("config.toml"), "[general]\nsearch_engine_url = \"https://s.test/?q=%s\"\n").unwrap();
-        let cfg = Config::load_from(dir.path());
-        assert!(cfg.privacy.adblock_enabled, "missing sections fall back to defaults");
-        assert!(cfg.extensions.userscripts_enabled && cfg.extensions.install_from_web);
-        assert_eq!(cfg.extensions.filter_update_interval_hours, 96);
-        assert_eq!(cfg.search_url("a b&c"), "https://s.test/?q=a+b%26c");
-        assert_eq!(cfg.search_engine_index(), SEARCH_ENGINES.len());
+    fn patches_change_only_what_they_name() {
+        let c = Config::default();
+        let p = c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": 5 }, "privacy": { "lists": { "turkish": false } } })).unwrap();
+        assert_eq!(p.tabs.sleep_minutes, 5);
+        assert!(p.tabs.sleep_enabled);
+        assert_eq!(p.privacy.lists.get("turkish"), Some(&false));
+        assert!(c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": "soon" } })).is_none());
+        let clamped = c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": 0 } })).unwrap();
+        assert_eq!(clamped.tabs.sleep_minutes, 1);
     }
 
     #[test]
-    fn newtab_appearance_is_lenient_and_clamped() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[appearance]\nnewtab_theme = \"neon\"\nnewtab_wallpaper_dim = 3.0\naccent_hex = \"#0061A4\"\n",
-        )
-        .unwrap();
-        let cfg = Config::load_from(dir.path());
-        assert_eq!(cfg.appearance.newtab_theme, NewTabTheme::Default, "unknown theme falls back");
-        assert_eq!(cfg.appearance.accent_hex, "#0061A4", "the rest of the file survives");
-        assert_eq!(cfg.appearance.newtab_wallpaper_dim, NEWTAB_DIM_MAX);
-
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[appearance]\nnewtab_shortcut_rows = 9\nnewtab_weather_city = \"  \"\n",
-        )
-        .unwrap();
-        let cfg = Config::load_from(dir.path());
-        assert_eq!(cfg.appearance.newtab_shortcut_rows, 2, "rows are clamped to 1..=2");
-        assert_eq!(cfg.appearance.newtab_weather_city, NEWTAB_WEATHER_CITY_DEFAULT, "an empty city falls back");
-        assert!(!cfg.appearance.newtab_weather_enabled, "the weather widget is off by default");
-        std::fs::write(dir.path().join("config.toml"), "[appearance]\nnewtab_shortcut_rows = 0\n").unwrap();
-        assert_eq!(Config::load_from(dir.path()).appearance.newtab_shortcut_rows, 1);
-
-        // A custom-image theme without an image is not kept.
-        std::fs::write(dir.path().join("config.toml"), "[appearance]\nnewtab_theme = \"custom_image\"\n").unwrap();
-        assert_eq!(Config::load_from(dir.path()).appearance.newtab_theme, NewTabTheme::Default);
-
-        let mut cfg = Config::default();
-        cfg.appearance.newtab_theme = NewTabTheme::CustomImage;
-        cfg.appearance.newtab_wallpaper_path = Some("/w/wallpaper.png".into());
-        cfg.appearance.newtab_wallpaper_dim = 0.5;
-        cfg.save_to(dir.path()).unwrap();
-        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
-        assert!(text.contains("newtab_theme = \"custom_image\""), "{text}");
-        assert_eq!(Config::load_from(dir.path()), cfg);
-        for theme in NewTabTheme::ALL {
-            assert_eq!(NewTabTheme::from_id(theme.id()), Some(theme));
-        }
-        assert!(clamp_dim(f32::NAN) == NEWTAB_DIM_DEFAULT && clamp_dim(-1.0) == 0.0);
+    fn legacy_toml_is_carried_over() {
+        let c = Config::from_legacy_toml("[general]\nsearch_engine_name='Ecosia'\nsearch_engine_url='https://www.ecosia.org/search?q=%s'\n[hybrid]\nprompt_before_handoff=true\n");
+        assert_eq!(c.general.search_engine_name, "Ecosia");
+        assert_eq!(c.general.startup_mode, StartupMode::Restore);
+        assert_eq!(c.search_url("a b"), "https://www.ecosia.org/search?q=a+b");
     }
 
     #[test]
-    fn zoom_and_colors() {
-        assert_eq!(ZOOM_LEVELS[nearest_zoom_index(1.24)], 1.25);
+    fn zoom_and_colours() {
         assert_eq!(parse_hex_color("#6750A4"), Some((0x67, 0x50, 0xA4)));
         assert_eq!(parse_hex_color("nope"), None);
     }

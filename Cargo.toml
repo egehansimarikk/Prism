@@ -1,53 +1,71 @@
 [package]
 name = "prism"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
-description = "A Material You 3 Linux web browser: Slint chrome over a WebKitGTK engine"
+rust-version = "1.88"
+description = "A Material You desktop web browser for Linux: Slint chrome over the Chromium Embedded Framework"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/egehansimarikk/prism"
 build = "build.rs"
 
 [dependencies]
-# UI chrome: winit backend (X11/XWayland, see browser::engine docs), femtovg GPU renderer with software fallback.
+# Chromium, rendered offscreen and composited by Slint. Pinned: the crate version names the CEF build.
+cef = { version = "=158.0.0", default-features = false }
+cef-dll-sys = { version = "=158.0.0", default-features = false }
+# UI chrome: winit (Wayland first, X11 as fallback) with the femtovg OpenGL renderer.
 slint = { version = "1.19", default-features = false, features = [
     "std",
     "compat-1-2",
-    "backend-winit-x11",
+    "backend-winit",
     "renderer-femtovg",
     "renderer-software",
-    "raw-window-handle-06",
     "accessibility",
     "unstable-winit-030",
 ] }
-# Web engine: WebKitGTK (webkit2gtk-4.1) hosted as an X11 child surface below the Slint toolbar.
-wry = "0.57"
-gtk = "0.18"
-gdk-x11-sys = { package = "gdkx11-sys", version = "0.18" }
-# Direct Xlib calls on the webview's container window (map/unmap, focus, background); already used by wry.
-x11-dl = "2.21"
-webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
-# Raw JavaScriptCore values for userscript message replies (same version webkit2gtk-sys links).
-javascriptcore-rs-sys = "=1.1.1"
+# Zero-copy frames: CEF's dmabufs are imported through an EGL context shared with Slint's.
+khronos-egl = { version = "6", features = ["dynamic"] }
+glow = "0.17"
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-semver = "1"
-sha2 = "0.10"
-flate2 = "1"
-tar = "0.4"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 dirs = "6"
 url = "2"
 anyhow = "1"
 base64 = "0.22"
-toml = "1"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 regex = "1"
+toml = "1"
+semver = "1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+# Brave's filter engine: EasyList syntax, cosmetic rules, scriptlets.
+adblock = { version = "0.12", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+flate2 = "1"
+zip = { version = "6", default-features = false, features = ["deflate"] }
+
+# Vault, backups and reading other browsers' credential stores.
+aes-gcm = "0.10"
+argon2 = "0.5"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+des = "0.8"
+hmac = "0.12"
+pbkdf2 = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+rsa = { version = "0.9", features = ["sha2"] }
+secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
+
+# MPRIS.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+# Clipboard bridge between CEF (X11 selections) and Wayland.
+wl-clipboard-rs = "0.9"
+x11rb = { version = "0.13", features = ["xfixes"] }
+futures-util = { version = "0.3.34", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
@@ -55,7 +73,7 @@ tempfile = "3"
 [build-dependencies]
 slint-build = "1.19"
 
-# Dependencies (rusqlite, reqwest, flate2, ...) are slow at opt-level 0; Prism's own code stays debuggable.
+# Dependencies are slow at opt-level 0; Prism's own code stays debuggable.
 [profile.dev.package."*"]
 opt-level = 2
 

@@ -1,0 +1,232 @@
+import { api, attempt, button, confirm, dialog, field, h, host, icon, row, show, toast, toggle } from "/common.js";
+import { importer } from "/import.js";
+
+let data = await api("settings");
+const sections = {};
+
+/** Save a change and redraw the section it belongs to. */
+async function change(patch, ...redraw) {
+  data = await api("settings/change", patch);
+  for (const name of redraw) await drawSection(name);
+}
+const card = (...rows) => h("div", { class: "card" }, rows);
+const choose = (label, options, value, onchange) => h("select", { "aria-label": label, onchange: (e) => attempt(() => onchange(e.target.value)) },
+  options.map(([id, text]) => h("option", { value: id, selected: String(id) === String(value) }, text)));
+const flag = (group, key, title, sub, ...redraw) => row(title, sub, toggle(title, data.config[group][key], (on) => change({ [group]: { [key]: on } }, ...redraw)));
+const reloadNote = "Takes effect the next time Prism starts.";
+const number = (value, min, max, label, onchange) => h("input", { type: "number", min, max, value, "aria-label": label, onchange: (e) => {
+  const n = Math.min(max, Math.max(min, Math.round(Number(e.target.value)) || min));
+  e.target.value = n;
+  attempt(() => onchange(n));
+} });
+
+// ---------------- General ----------------
+
+function general() {
+  const { general: g, downloads: d } = data.config;
+  const custom = data.engines.length;
+  const engine = data.engines.findIndex((e) => e.url === g.search_engine_url);
+  const home = h("input", { type: "text", value: g.homepage_url, placeholder: "example.com", "aria-label": "Home page", onchange: (e) => attempt(() => change({ general: { homepage_url: e.target.value.trim() } })) });
+  const askEngine = async () => {
+    const name = h("input", { type: "text", value: engine < 0 ? g.search_engine_name : "", required: true });
+    const url = h("input", { type: "url", value: engine < 0 ? g.search_engine_url : "", required: true, placeholder: "https://example.com/search?q=%s" });
+    await dialog("Other search engine", [field("Name", name), field("Address, with %s where the search goes", url)], "Save", () => {
+      if (!url.value.includes("%s")) throw new Error("The address needs a %s.");
+      return change({ general: { search_engine_name: name.value, search_engine_url: url.value } });
+    });
+    await drawSection("general");
+  };
+  return [card(
+    row("Search engine", engine < 0 ? g.search_engine_name : null, choose("Search engine", [...data.engines.map((e, i) => [i, e.name]), [custom, "Other…"]], engine < 0 ? custom : engine, (i) =>
+      (Number(i) === custom ? askEngine() : change({ general: { search_engine_name: data.engines[i].name, search_engine_url: data.engines[i].url } }, "general")))),
+    row("When Prism starts", null, choose("When Prism starts", [["restore", "Open the tabs from last time"], ["new_tab", "Open the New Tab page"], ["custom", "Open the home page"]], g.startup_mode, (v) => change({ general: { startup_mode: v } }))),
+    row("Home page", "Empty means the New Tab page.", home),
+    flag("general", "show_home_button", "Home button", "Show it in the toolbar."),
+    flag("general", "show_bookmarks_bar", "Bookmarks bar", "Ctrl+Shift+B shows and hides it."),
+    row("Default browser", data.default ? "Links from other apps open in Prism." : "Another browser opens links from other apps.", !data.default && button("Make default", async () => { data = await api("settings/default-browser"); await drawSection("general"); }))),
+  h("h2", {}, "Downloads"), card(
+    row("Download folder", d.download_dir, button("Change…", async () => { data = await api("settings/download-folder"); await drawSection("general"); })),
+    flag("downloads", "ask_where_to_save", "Ask where to save each file")),
+  h("h2", {}, "Performance"), card(
+    flag("tabs", "sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
+    data.config.tabs.sleep_enabled && row("Sleep after", "Minutes without use. Pinned tabs and tabs that play sound stay awake.", number(data.config.tabs.sleep_minutes, 1, 1440, "Minutes", (n) => change({ tabs: { sleep_minutes: n } }))),
+    flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote))];
+}
+
+function appearance() {
+  const a = data.config.appearance;
+  const accent = a.accent_hex.toUpperCase();
+  return card(
+    row("Theme", null, choose("Theme", [["system", "Same as the desktop"], ["dark", "Dark"], ["light", "Light"]], a.theme_mode, (v) => change({ appearance: { theme_mode: v } }))),
+    row("Colour", null, h("div", { class: "swatches" },
+      data.accents.map((hex) => h("button", { class: "swatch", type: "button", "aria-label": hex, "aria-pressed": String(hex.toUpperCase() === accent), style: `background:${hex}`, onclick: () => attempt(() => recolor(hex)) })),
+      h("input", { type: "color", value: a.accent_hex.toLowerCase(), "aria-label": "Own colour", title: "Own colour", onchange: (e) => attempt(() => recolor(e.target.value)) }))),
+    row("Page zoom", "For sites without their own zoom.", choose("Page zoom", data.zooms.map((z) => [z, Math.round(z * 100) + "%"]), a.default_zoom, (v) => change({ appearance: { default_zoom: Number(v) } }))),
+    flag("appearance", "vertical_tabs", "Tabs at the side", "A list with search instead of a strip at the top."),
+    flag("appearance", "compact_tabs", "Compact tabs"));
+}
+
+async function recolor(hex) {
+  await change({ appearance: { accent_hex: hex } }, "appearance");
+  const link = document.querySelector('link[href^="/accent.css"]');
+  link.href = "/accent.css?" + Date.now();
+}
+
+// ---------------- Privacy ----------------
+
+const PERMISSIONS = { shield: "Ad blocking", cookies: "Cookies", camera: "Camera", microphone: "Microphone", notifications: "Notifications", popups: "Pop-ups", location: "Location", javascript: "JavaScript", zoom: "Zoom", never_save_passwords: "Never save passwords" };
+
+async function privacy() {
+  const p = data.config.privacy;
+  const sites = await api("sites");
+  const custom = h("textarea", { value: p.custom_filters, spellcheck: "false", "aria-label": "Own filters", placeholder: "||ads.example.com^\nexample.com##.banner" });
+  const clear = async () => {
+    const boxes = [["history", "History"], ["cookies", "Cookies (signs you out everywhere, whatever the period)"], ["cache", "Cached files"], ["downloads", "List of downloads"]]
+      .map(([id, label]) => [id, label, h("input", { type: "checkbox", checked: id !== "downloads" })]);
+    const since = h("select", {}, [[1, "Last hour"], [24, "Last day"], [168, "Last week"], [0, "Everything"]].map(([v, text]) => h("option", { value: v }, text)));
+    const done = await dialog("Clear browsing data", [field("Period", since), boxes.map(([, label, box]) => h("label", { class: "check" }, box, label))], "Clear", () =>
+      api("settings/clear", { hours: Number(since.value), ...Object.fromEntries(boxes.map(([id, , box]) => [id, box.checked])) }), { danger: true });
+    if (done) toast("Browsing data cleared.");
+  };
+  return [card(
+    flag("privacy", "adblock_enabled", "Block ads and trackers", `${data.blocked.toLocaleString()} requests blocked so far.`),
+    flag("privacy", "reject_cookie_banners", "Reject cookie banners", "Answers “reject all”, and hides banners without that choice."),
+    flag("privacy", "https_upgrade", "Prefer secure connections", "Tries https first."),
+    flag("privacy", "block_third_party_cookies", "Block third-party cookies", "Some sign-in buttons need them."),
+    flag("privacy", "do_not_track", "Ask sites not to track me", "Sends Do Not Track and Global Privacy Control."),
+    flag("privacy", "clear_on_exit", "Forget everything on exit", "History, cookies and site data are deleted when Prism closes."),
+    row("Clear browsing data", null, button("Clear…", clear))),
+  h("details", {}, h("summary", {}, "Filter lists"), card(
+    data.lists.map((list) => row(list.title, null, toggle(list.title, list.on, (on) => change({ privacy: { lists: { [list.id]: on } } })))),
+    row("Update now", "Lists also update by themselves.", button("Update", async () => toast((await api("settings/update-lists")).changed ? "Filter lists updated." : "The lists are already current.")))),
+    h("div", { class: "card", style: "margin-top:12px;padding:16px 20px;display:grid;gap:12px" }, h("h3", {}, "Own filters"), custom,
+      h("div", {}, button("Save filters", async () => { await change({ privacy: { custom_filters: custom.value } }); toast("Filters saved."); })))),
+  h("details", {}, h("summary", {}, `Site permissions (${sites.length})`), card(sites.length ? sites.map((s) => row(s.host, `${PERMISSIONS[s.key] ?? s.key}: ${s.value}`,
+    button("Reset", async () => { await api("sites/set", { host: s.host, key: s.key, value: null }); await drawSection("privacy"); }, "text"))) : h("p", { class: "empty" }, "Sites use the standard permissions."))),
+  ];
+}
+
+// ---------------- Passwords ----------------
+
+async function passwords() {
+  const state = await api("passwords");
+  const settings = [flag("passwords", "offer_to_save", "Offer to save passwords"), flag("passwords", "autofill", "Fill in saved passwords", "One click on the suggestion under the field.")];
+  const askMaster = async () => {
+    const first = h("input", { type: "password", autocomplete: "new-password" });
+    const second = h("input", { type: "password", autocomplete: "new-password" });
+    const done = await dialog(state.master ? "Change the master password" : "Set a master password", [
+      h("p", { class: "muted" }, "Prism asks for it once after every start. It cannot be recovered." + (state.master ? " Leave both fields empty to remove it." : "")), field("Master password", first), field("Again", second)], "Save", async () => {
+      if (first.value !== second.value) throw new Error("The passwords are not the same.");
+      if (!first.value && !state.master) throw new Error("Enter a password.");
+      if (first.value && first.value.length < 6) throw new Error("Use at least 6 characters.");
+      await api("passwords/master", { password: first.value });
+    });
+    if (done) await drawSection("passwords");
+  };
+  if (state.locked) {
+    const password = h("input", { type: "password", "aria-label": "Master password", autocomplete: "off" });
+    return card(h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); attempt(async () => { await api("passwords/unlock", { password: password.value }); await drawSection("passwords"); }); } },
+      h("div", { class: "grow" }, "Your passwords are locked."), password, h("button", { class: "btn primary" }, "Unlock")), settings);
+  }
+  const edit = async (account) => {
+    const site = h("input", { type: "url", value: account?.origin ?? "", placeholder: "https://example.com", required: true });
+    const user = h("input", { type: "text", value: account?.username ?? "", autocomplete: "off" });
+    const secret = h("input", { type: "password", value: account ? (await api("passwords/reveal", { id: account.id })).password : "", autocomplete: "new-password", required: true });
+    const visible = h("label", { class: "check" }, h("input", { type: "checkbox", onchange: (e) => { secret.type = e.target.checked ? "text" : "password"; } }), "Show password");
+    const done = await dialog(account ? host(account.origin) : "Add password", [field("Site", site), field("User name", user), field("Password", secret), visible], "Save", async () => {
+      const next = new URL(site.value).origin;
+      await api("passwords/save", { site: site.value, username: user.value, password: secret.value });
+      // Saving under another site or name adds an account; drop the one it replaces.
+      if (account && (next !== account.origin || user.value !== account.username)) await api("passwords/delete", { id: account.id });
+    });
+    if (done) await drawSection("passwords");
+  };
+  const filter = h("input", { type: "search", placeholder: "Search passwords", "aria-label": "Search passwords", oninput: () => drawList() });
+  const list = h("div");
+  const drawList = () => {
+    const wanted = filter.value.toLowerCase();
+    const found = state.accounts.filter((a) => (a.origin + " " + a.username).toLowerCase().includes(wanted));
+    list.replaceChildren(...found.slice(0, 300).map((a) => h("div", { class: "row line" }, icon(a.origin), h("div", { class: "grow" }, h("div", { class: "title" }, host(a.origin)), h("div", { class: "sub" }, a.username || "no user name")),
+      button("Copy", async () => { await api("passwords/copy", { id: a.id }); toast("Password copied."); }, "text"), button("Edit", () => edit(a), "text"),
+      button("Delete", async () => { if (await confirm("Delete this password?", `${host(a.origin)}, ${a.username || "no user name"}`, "Delete")) { await api("passwords/delete", { id: a.id }); await drawSection("passwords"); } }, "text danger"))),
+    ...(found.length ? (found.length > 300 ? [h("p", { class: "empty" }, "Search to see the others.")] : []) : [h("p", { class: "empty" }, state.accounts.length ? "Nothing matches." : "No saved passwords.")]));
+  };
+  drawList();
+  return [card(settings, row("Master password", state.master ? "Set." : "Optional. Your passwords are already encrypted with a key from the desktop's keyring.",
+    state.master && button("Lock now", async () => { await api("passwords/lock"); await drawSection("passwords"); }, "text"), button(state.master ? "Change…" : "Set…", askMaster))),
+  h("div", { class: "top", style: "margin:20px 0 12px" }, h("h3", { style: "flex:1" }, `${state.accounts.length} saved`), filter, button("Add…", () => edit(null))), card(list)];
+}
+
+// ---------------- Profiles and backup ----------------
+
+async function profiles() {
+  const state = await api("profiles");
+  const edit = async (profile) => {
+    let avatar = profile?.avatar ?? state.avatars[0], color = profile?.color ?? state.colors[0];
+    const name = h("input", { type: "text", value: profile?.name ?? "", maxlength: 40, required: true });
+    const pick = (items, get, set, look) => {
+      const box = h("div", { class: "swatches" });
+      const draw = () => box.replaceChildren(...items.map((item) => h("button", { type: "button", class: "swatch", "aria-label": item, "aria-pressed": String(item === get()), onclick: () => { set(item); draw(); }, ...look(item) }, look(item).text)));
+      draw();
+      return box;
+    };
+    const done = await dialog(profile ? "Edit profile" : "New profile", [field("Name", name),
+      pick(state.avatars, () => avatar, (v) => { avatar = v; }, (item) => ({ text: item })),
+      pick(state.colors, () => color, (v) => { color = v; }, (item) => ({ style: `background:${item}` }))], "Save",
+    () => api(profile ? "profiles/update" : "profiles/create", { id: profile?.id, name: name.value, avatar, color }));
+    if (done) await drawSection("profiles");
+  };
+  return [card(state.profiles.map((p) => h("div", { class: "row" },
+    h("span", { class: "avatar", style: `background:${p.color}` }, p.avatar), h("div", { class: "grow" }, h("div", { class: "title" }, p.name), h("div", { class: "sub" }, p.current ? "This window" : p.open ? "Open" : "")),
+    !p.current && button("Open", () => api("profiles/open", { id: p.id })), button("Edit", () => edit(p), "text"),
+    !p.current && !p.default && button("Delete", async () => {
+      if (await confirm(`Delete ${p.name}?`, "Its bookmarks, history, passwords, extensions and sign-ins are deleted. This cannot be undone.", "Delete profile")) { await api("profiles/delete", { id: p.id }); await drawSection("profiles"); }
+    }, "text danger"))), h("div", { class: "row" }, button("New profile…", () => edit(null)))),
+  h("h2", {}, "Backup"), card(
+    row("Export this profile", "Bookmarks, history, passwords, settings and pinned tabs in one encrypted file.", button("Export…", async () => {
+      const first = h("input", { type: "password", autocomplete: "new-password", required: true }), second = h("input", { type: "password", autocomplete: "new-password", required: true });
+      await dialog("Export profile", [h("p", { class: "muted" }, "Without this password the file cannot be opened."), field("Password, at least 8 characters", first), field("Again", second)], "Choose a place…", async () => {
+        if (first.value !== second.value) throw new Error("The passwords are not the same.");
+        const result = await api("backup/export", { password: first.value });
+        if (result.canceled) return false;
+        toast("Saved " + result.path);
+      });
+    })),
+    row("Import a backup", "Opens as a new profile; nothing here is changed.", button("Import…", async () => {
+      const password = h("input", { type: "password", autocomplete: "off", required: true });
+      const done = await dialog("Import a backup", field("Password of the backup", password), "Choose the file…", async () => {
+        const result = await api("backup/import", { password: password.value });
+        if (result.canceled) return false;
+        toast(`${result.name} was added.`);
+      });
+      if (done) await drawSection("profiles");
+    })))];
+}
+
+// ---------------- About ----------------
+
+function about() {
+  return card(row(`Prism ${data.version}`, `Chromium ${data.chromium}`, button("Check for updates", async () => {
+    const { version, page } = await api("settings/check-updates");
+    if (version) { toast(`Prism ${version} is available.`); await api("open", { url: page }); } else toast("Prism is up to date.");
+  })), row("Data folder", data.data));
+}
+
+const SECTIONS = [["general", "General", general], ["appearance", "Appearance", appearance], ["privacy", "Privacy", privacy], ["passwords", "Passwords", passwords],
+  ["import", "Import", importer], ["profiles", "Profiles", profiles], ["about", "About", about]];
+
+async function drawSection(name) {
+  const [, , content] = SECTIONS.find(([id]) => id === name);
+  try { sections[name].replaceChildren(...[await content()].flat(Infinity).filter(Boolean)); }
+  catch (error) { sections[name].replaceChildren(h("p", { class: "error" }, error.message)); }
+}
+
+const links = SECTIONS.map(([id, title]) => h("a", { href: "#" + id }, title));
+show(h("main", { class: "split" }, h("nav", { "aria-label": "Sections" }, h("h1", { style: "padding:0 16px 12px" }, "Settings"), links),
+  h("div", {}, SECTIONS.map(([id, title]) => h("section", {}, h("h2", { id }, title), (sections[id] = h("div")))))));
+await Promise.all(SECTIONS.map(([id]) => drawSection(id)));
+const mark = () => links.forEach((a) => a.setAttribute("aria-current", String(a.hash === (location.hash || "#general"))));
+addEventListener("hashchange", mark);
+mark();
+// The sections only have their height now.
+if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();

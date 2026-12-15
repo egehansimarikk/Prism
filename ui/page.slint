@@ -1,0 +1,131 @@
+// Web pages: the frames Chromium renders, and the pointer events they need.
+import { Theme, Icons, Icon, IconButton, TonalButton, LinearProgress } from "theme.slint";
+import { Shell, Pane } from "state.slint";
+
+export component WebSurface inherits Rectangle {
+    in property <int> surface;
+    in property <MouseCursor> cursor;
+    private property <{page: image, width: length, height: length, has-popup: bool, popup: image, popup-x: length, popup-y: length, popup-width: length, popup-height: length}> frame: Shell.frames[surface];
+    clip: true;
+
+    // Not stretched: while the size changes, the last frame stays sharp.
+    Image { x: 0; y: 0; source: root.frame.page; width: root.frame.width; height: root.frame.height; image-fit: fill; }
+    if root.frame.has-popup: Image {
+        x: root.frame.popup-x;
+        y: root.frame.popup-y;
+        width: root.frame.popup-width;
+        height: root.frame.popup-height;
+        source: root.frame.popup;
+        image-fit: fill;
+    }
+
+    changed width => { Shell.resized(root.surface, self.width, self.height); }
+    changed height => { Shell.resized(root.surface, self.width, self.height); }
+    init => { Shell.resized(root.surface, self.width, self.height); }
+
+    ta := TouchArea {
+        mouse-cursor: root.cursor;
+        pointer-event(e) => { Shell.pointer(root.surface, e.kind, e.button, self.mouse-x, self.mouse-y); }
+        scroll-event(e) => {
+            Shell.scroll(root.surface, e.delta-x, e.delta-y, self.mouse-x, self.mouse-y);
+            accept
+        }
+        changed has-hover => { if (!self.has-hover) { Shell.left(root.surface); } }
+    }
+}
+
+// Slim address bar of one half of a split view.
+component PaneBar inherits Rectangle {
+    in property <int> index;
+    in property <Pane> pane;
+    height: 36px;
+    background: Shell.focused-pane == index ? Theme.surface-container-high : Theme.surface-container;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 2px;
+        IconButton { y: 3px; size: 30px; icon-size: 16px; icon: Icons.back; tooltip: "Back"; enabled: root.pane.can-back; clicked => { Shell.pane-command(root.index, "back"); } }
+        IconButton { y: 3px; size: 30px; icon-size: 16px; icon: Icons.forward; tooltip: "Forward"; enabled: root.pane.can-forward; clicked => { Shell.pane-command(root.index, "forward"); } }
+        IconButton { y: 3px; size: 30px; icon-size: 16px; icon: root.pane.loading ? Icons.close : Icons.reload; tooltip: "Reload"; clicked => { Shell.pane-command(root.index, "reload"); } }
+        Rectangle {
+            y: 4px;
+            height: 28px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            border-radius: 14px;
+            clip: true;
+            background: Theme.surface-container-highest;
+            border-width: input.has-focus ? 2px : 0px;
+            border-color: Theme.primary;
+            property <string> address: root.pane.url;
+            changed address => { if (!input.has-focus) { input.text = self.address; } }
+            init => { input.text = self.address; }
+            input := TextInput {
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                single-line: true;
+                vertical-alignment: center;
+                font-size: Theme.label-lg;
+                color: Theme.on-surface;
+                selection-background-color: Theme.primary.with-alpha(0.35);
+                accessible-label: "Address of this half";
+                accepted => { Shell.navigate-pane(root.index, self.text); self.clear-focus(); }
+                changed has-focus => { if (self.has-focus) { self.select-all(); } }
+            }
+        }
+        IconButton { y: 3px; size: 30px; icon-size: 16px; icon: Icons.close; tooltip: "Close split view"; clicked => { Shell.pane-command(root.index, "unsplit"); } }
+    }
+}
+
+component PaneView inherits Rectangle {
+    in property <int> index;
+    in property <Pane> pane;
+    private property <bool> split: Shell.panes.length > 1;
+    background: Theme.surface;
+    VerticalLayout {
+        if root.split && !Shell.fullscreen: PaneBar { index: root.index; pane: root.pane; }
+        Rectangle {
+            vertical-stretch: 1;
+            WebSurface { width: parent.width; height: parent.height; surface: root.index; cursor: root.pane.cursor; }
+            if root.pane.crashed: Rectangle {
+                background: Theme.surface;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 16px;
+                    Text { text: "This page stopped working"; horizontal-alignment: center; font-size: Theme.title-lg; color: Theme.on-surface; }
+                    Text { text: "Other tabs are not affected."; horizontal-alignment: center; color: Theme.on-surface-variant; }
+                    HorizontalLayout { alignment: center; TonalButton { text: "Reload"; icon: Icons.reload; clicked => { Shell.pane-command(root.index, "reload"); } } }
+                }
+            }
+        }
+    }
+    // Which half the keyboard and the toolbar act on.
+    if root.split && !Shell.fullscreen && Shell.focused-pane == root.index: Rectangle { height: 2px; y: 0; background: Theme.primary; }
+}
+
+export component PageArea inherits Rectangle {
+    private property <bool> split: Shell.panes.length > 1 && !Shell.fullscreen;
+    private property <length> first: split ? (self.width - 8px) * Shell.split-ratio : self.width;
+    background: Theme.surface-container;
+    for pane[i] in Shell.panes: PaneView {
+        x: i == 0 ? 0px : root.first + 8px;
+        width: i == 0 ? root.first : root.width - root.first - 8px;
+        visible: !Shell.fullscreen || i == Shell.focused-pane || Shell.panes.length == 1;
+        height: root.height;
+        index: i;
+        pane: pane;
+    }
+    if root.split: Rectangle {
+        x: root.first;
+        width: 8px;
+        Rectangle { width: 4px; height: 40px; border-radius: 2px; background: divider.has-hover || divider.pressed ? Theme.primary : Theme.outline-variant; }
+        divider := TouchArea {
+            mouse-cursor: ew-resize;
+            moved => {
+                Shell.split-ratio = clamp(Shell.split-ratio + (self.mouse-x - self.pressed-x) / (root.width - 8px), 0.2, 0.8);
+            }
+            double-clicked => { Shell.split-ratio = 0.5; }
+        }
+    }
+}

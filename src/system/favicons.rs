@@ -79,6 +79,27 @@ pub fn cached(dir: &Path, host: &str) -> Option<String> {
     })
 }
 
+/// Keep the icon Chromium already downloaded for an open page.
+pub fn store(dir: &Path, host: &str, png: &[u8]) -> Result<()> {
+    if !fetchable_host(host) || !png.starts_with(b"\x89PNG") || png.len() > ICON_LIMIT {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{host}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, png)?;
+    std::fs::rename(&tmp, dir.join(format!("{host}.png")))?;
+    Ok(())
+}
+
+/// The cached icon for Prism's own toolbar, in a format it can draw.
+pub fn image(dir: &Path, host: &str) -> Option<slint::Image> {
+    if !fetchable_host(host) {
+        return None;
+    }
+    let path = ["png", "jpg", "svg"].iter().map(|e| dir.join(format!("{host}.{e}"))).find(|p| p.exists())?;
+    slint::Image::load_from_path(&path).ok()
+}
+
 /// Should a fetch for `host` be started? Not when it is cached or failed recently.
 pub fn needs_fetch(dir: &Path, host: &str) -> bool {
     if !fetchable_host(host) {
@@ -181,14 +202,13 @@ async fn download(host: &str) -> Result<(&'static str, Vec<u8>)> {
     let client = super::plain_client(TIMEOUT)?;
     let home = url::Url::parse(&format!("https://{host}/"))?;
     let mut candidates = Vec::new();
-    if let Ok(response) = client.get(home.clone()).send().await {
-        if response.status().is_success() {
+    if let Ok(response) = client.get(home.clone()).send().await
+        && response.status().is_success() {
             let base = response.url().clone();
             if let Ok(bytes) = read_limited(response, PAGE_LIMIT).await {
                 candidates = icon_candidates(&String::from_utf8_lossy(&bytes), &base);
             }
         }
-    }
     candidates.push(home.join("/favicon.ico")?);
     for url in candidates.into_iter().take(4) {
         let Ok(response) = client.get(url).send().await else { continue };

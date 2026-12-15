@@ -1,6 +1,28 @@
+//! Compiles the Slint UI and tells the linker where `libcef.so` lives.
+
+use std::path::PathBuf;
+
+/// CEF build of the pinned `cef` crate; names the folder under `CEF_PATH`.
+const CEF_VERSION: &str = "158.0.6";
+
 fn main() {
-    // Compile the Material You 3 chrome. `app.slint` imports `theme.slint`, so both are tracked.
-    let config = slint_build::CompilerConfiguration::new().with_style("material".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("failed to compile Slint UI");
-    println!("cargo:rerun-if-changed=ui/theme.slint");
+    println!("cargo::rerun-if-changed=ui");
+    println!("cargo::rerun-if-changed=assets");
+    println!("cargo::rerun-if-env-changed=CEF_PATH");
+
+    // Installed layouts first (next to the binary, or in a `cef` folder), then the build tree.
+    for dir in ["$ORIGIN", "$ORIGIN/cef", "$ORIGIN/../lib/prism"] {
+        println!("cargo::rustc-link-arg=-Wl,-rpath,{dir}");
+    }
+    if let Some(root) = std::env::var_os("CEF_PATH").map(PathBuf::from) {
+        for dir in [root.join(CEF_VERSION).join("cef_linux_x86_64"), root] {
+            if dir.join("libcef.so").exists() {
+                let dir = dir.canonicalize().unwrap_or(dir);
+                println!("cargo::rustc-link-arg=-Wl,-rpath,{}", dir.display());
+                break;
+            }
+        }
+    }
+
+    slint_build::compile("ui/app.slint").expect("the Slint UI does not compile");
 }

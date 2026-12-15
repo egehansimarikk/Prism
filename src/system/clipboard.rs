@@ -1,0 +1,320 @@
+//! Keeps the clipboards of Wayland and of Chromium's X11 side in step.
+//!
+//! Chromium can only share its frames as GPU buffers when it runs on X11, so
+//! it reads and writes the X11 clipboard. The compositor only copies between
+//! the two while an X11 window has the focus, and Prism's window is a Wayland
+//! one. This bridge does it instead: [`before_paste`] hands the Wayland
+//! clipboard to X11, and a watcher copies whatever a page puts on the X11
+//! clipboard back to Wayland. In a pure X11 session there is nothing to do.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use wl_clipboard_rs::{copy, paste};
+use x11rb::connection::{Connection, RequestConnection as _};
+use x11rb::protocol::Event;
+use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+    SelectionRequestEvent, Window, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// Formats worth carrying over, best first.
+const TYPES: [&str; 5] = ["text/html", "image/png", "text/uri-list", "text/plain;charset=utf-8", "chromium/x-web-custom-data"];
+const LIMIT: usize = 64 << 20;
+const TEXT: &str = "text/plain;charset=utf-8";
+
+type Contents = HashMap<String, Vec<u8>>;
+
+struct Bridge {
+    x: RustConnection,
+    window: Window,
+    atoms: Atoms,
+    /// What Prism currently offers on the X11 clipboard.
+    offered: Mutex<Arc<Contents>>,
+}
+
+struct Atoms {
+    clipboard: Atom,
+    targets: Atom,
+    utf8: Atom,
+    property: Atom,
+    incr: Atom,
+    types: Vec<(String, Atom)>,
+}
+
+static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
+
+fn connect() -> Result<Bridge> {
+    let (x, screen) = x11rb::connect(None)?;
+    let root = x.setup().roots.get(screen).context("no X11 screen")?.root;
+    let window = x.generate_id()?;
+    let aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+    x.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &aux)?;
+    let atom = |name: &str| -> Result<Atom> { Ok(x.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+    let atoms = Atoms {
+        clipboard: atom("CLIPBOARD")?,
+        targets: atom("TARGETS")?,
+        utf8: atom("UTF8_STRING")?,
+        property: atom("PRISM_CLIPBOARD")?,
+        incr: atom("INCR")?,
+        types: TYPES.iter().map(|t| Ok((t.to_string(), atom(t)?))).collect::<Result<_>>()?,
+    };
+    x.xfixes_query_version(5, 0)?.reply()?;
+    x.xfixes_select_selection_input(window, atoms.clipboard, SelectionEventMask::SET_SELECTION_OWNER)?;
+    x.flush()?;
+    Ok(Bridge { x, window, atoms, offered: Mutex::default() })
+}
+
+/// Start the bridge if this is a Wayland session with XWayland.
+pub fn start() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    let bridge = match connect() {
+        Ok(bridge) => Arc::new(bridge),
+        Err(err) => {
+            eprintln!("prism: copy and paste between pages and other programs may not work: {err:#}");
+            return;
+        }
+    };
+    let _ = BRIDGE.set(bridge.clone());
+    let spawned = std::thread::Builder::new().name("prism-clipboard".into()).spawn(move || {
+        if let Err(err) = bridge.run() {
+            eprintln!("prism: the clipboard bridge stopped: {err:#}");
+        }
+    });
+    if let Err(err) = spawned {
+        eprintln!("prism: the clipboard bridge did not start: {err}");
+    }
+}
+
+/// Make the desktop's clipboard available to Chromium. Blocking (a few
+/// milliseconds); call it right before a paste.
+pub fn before_paste() {
+    let Some(bridge) = BRIDGE.get() else { return };
+    let contents = wayland_contents();
+    if contents.is_empty() {
+        return;
+    }
+    if let Ok(mut offered) = bridge.offered.lock() {
+        *offered = Arc::new(contents);
+    }
+    let own = || -> Result<()> {
+        bridge.x.set_selection_owner(bridge.window, bridge.atoms.clipboard, x11rb::CURRENT_TIME)?;
+        bridge.x.sync()?;
+        Ok(())
+    };
+    if let Err(err) = own() {
+        eprintln!("prism: the clipboard could not be handed to the page: {err:#}");
+    }
+}
+
+fn wayland_contents() -> Contents {
+    let mut out = Contents::new();
+    let (clipboard, seat) = (paste::ClipboardType::Regular, paste::Seat::Unspecified);
+    let Ok(types) = paste::get_mime_types(clipboard, seat) else { return out };
+    for kind in TYPES {
+        let wanted = match kind {
+            TEXT if types.iter().any(|t| t.starts_with("text/plain") || t == "UTF8_STRING") => paste::MimeType::Text,
+            _ if types.contains(kind) => paste::MimeType::Specific(kind),
+            _ => continue,
+        };
+        if let Ok((pipe, _)) = paste::get_contents(clipboard, seat, wanted) {
+            let mut data = Vec::new();
+            if pipe.take(LIMIT as u64).read_to_end(&mut data).is_ok() && !data.is_empty() {
+                out.insert(kind.to_string(), data);
+            }
+        }
+    }
+    out
+}
+
+/// Put plain text on the desktop's clipboard and the one pages see.
+pub fn copy_text(text: &str) {
+    offer(Contents::from([(TEXT.to_string(), text.as_bytes().to_vec())]));
+}
+
+pub fn copy_png(png: Vec<u8>) {
+    offer(Contents::from([("image/png".to_string(), png)]));
+}
+
+fn offer(contents: Contents) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        give_to_wayland(&contents);
+    } else {
+        // An X11 session: own the selection ourselves.
+        let bridge = match BRIDGE.get() {
+            Some(bridge) => bridge.clone(),
+            None => match connect() {
+                Ok(bridge) => {
+                    let bridge = Arc::new(bridge);
+                    let _ = BRIDGE.set(bridge.clone());
+                    let server = bridge.clone();
+                    std::thread::spawn(move || server.run());
+                    bridge
+                }
+                Err(err) => {
+                    eprintln!("prism: nothing was copied: {err:#}");
+                    return;
+                }
+            },
+        };
+        if let Ok(mut offered) = bridge.offered.lock() {
+            *offered = Arc::new(contents);
+        }
+        let _ = bridge.x.set_selection_owner(bridge.window, bridge.atoms.clipboard, x11rb::CURRENT_TIME);
+        let _ = bridge.x.flush();
+    }
+}
+
+/// What was last handed to Wayland. The compositor may copy it back to X11.
+static GIVEN: Mutex<Option<(Instant, Contents)>> = Mutex::new(None);
+
+fn just_given(contents: &Contents) -> bool {
+    GIVEN.lock().is_ok_and(|g| g.as_ref().is_some_and(|(at, given)| at.elapsed() < Duration::from_secs(2) && given == contents))
+}
+
+fn give_to_wayland(contents: &Contents) {
+    if let Ok(mut given) = GIVEN.lock() {
+        *given = Some((Instant::now(), contents.clone()));
+    }
+    let sources: Vec<copy::MimeSource> = contents
+        .iter()
+        .map(|(kind, data)| copy::MimeSource {
+            source: copy::Source::Bytes(data.clone().into_boxed_slice()),
+            mime_type: if kind == TEXT { copy::MimeType::Text } else { copy::MimeType::Specific(kind.clone()) },
+        })
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    if let Err(err) = copy::Options::new().copy_multi(sources) {
+        eprintln!("prism: the copied text did not reach other programs: {err}");
+    }
+}
+
+impl Bridge {
+    fn run(&self) -> Result<()> {
+        loop {
+            match self.x.wait_for_event()? {
+                // A page copied something.
+                Event::XfixesSelectionNotify(event) if event.owner != self.window && event.owner != x11rb::NONE => {
+                    match self.read_x11() {
+                        Ok(contents) if just_given(&contents) => {}
+                        Ok(contents) => give_to_wayland(&contents),
+                        Err(err) => eprintln!("prism: the copied text did not reach other programs: {err:#}"),
+                    }
+                }
+                // Chromium pastes what we offer.
+                Event::SelectionRequest(request) => self.serve(&request)?,
+                _ => {}
+            }
+        }
+    }
+
+    fn read_x11(&self) -> Result<Contents> {
+        let offered = self.request(self.atoms.targets)?.unwrap_or_default();
+        let targets: Vec<Atom> = offered.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let mut out = Contents::new();
+        for (kind, atom) in &self.atoms.types {
+            let target = match kind.as_str() {
+                TEXT if targets.contains(&self.atoms.utf8) => self.atoms.utf8,
+                _ if targets.contains(atom) => *atom,
+                _ => continue,
+            };
+            if let Some(data) = self.request(target)?.filter(|d| !d.is_empty()) {
+                out.insert(kind.clone(), data);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Ask the owner of the selection for one format.
+    fn request(&self, target: Atom) -> Result<Option<Vec<u8>>> {
+        let (a, w) = (&self.atoms, self.window);
+        self.x.convert_selection(w, a.clipboard, target, a.property, x11rb::CURRENT_TIME)?;
+        self.x.flush()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let wait = |wanted: &dyn Fn(&Event) -> bool| -> Result<Option<Event>> {
+            while Instant::now() < deadline {
+                match self.x.poll_for_event()? {
+                    Some(Event::SelectionRequest(request)) => self.serve(&request)?,
+                    Some(event) if wanted(&event) => return Ok(Some(event)),
+                    Some(_) => {}
+                    None => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            Ok(None)
+        };
+        let Some(Event::SelectionNotify(notify)) = wait(&|e| matches!(e, Event::SelectionNotify(_)))? else { return Ok(None) };
+        if notify.property == x11rb::NONE {
+            return Ok(None);
+        }
+        let take = || -> Result<_> { Ok(self.x.get_property(true, w, a.property, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?) };
+        let first = take()?;
+        if first.type_ != a.incr {
+            return Ok(Some(first.value));
+        }
+        // Large data arrives in pieces; deleting the property asks for the next one.
+        let mut data = Vec::new();
+        loop {
+            let new = |e: &Event| matches!(e, Event::PropertyNotify(p) if p.atom == a.property && p.state == x11rb::protocol::xproto::Property::NEW_VALUE);
+            if wait(&new)?.is_none() {
+                return Ok(None);
+            }
+            let piece = take()?.value;
+            if piece.is_empty() {
+                return Ok(Some(data));
+            }
+            data.extend(piece);
+            if data.len() > LIMIT {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn serve(&self, request: &SelectionRequestEvent) -> Result<()> {
+        let contents = self.offered.lock().map(|o| o.clone()).unwrap_or_default();
+        let property = if request.property == x11rb::NONE { request.target } else { request.property };
+        let data = |target: Atom| -> Option<&Vec<u8>> {
+            if target == self.atoms.utf8 {
+                return contents.get(TEXT);
+            }
+            self.atoms.types.iter().find(|(_, a)| *a == target).and_then(|(kind, _)| contents.get(kind))
+        };
+        let mut answered = false;
+        if request.target == self.atoms.targets {
+            let mut list = vec![self.atoms.targets];
+            if contents.contains_key(TEXT) {
+                list.push(self.atoms.utf8);
+            }
+            list.extend(self.atoms.types.iter().filter(|(kind, _)| contents.contains_key(kind)).map(|(_, a)| *a));
+            self.x.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &list)?;
+            answered = true;
+        } else if let Some(bytes) = data(request.target) {
+            // One request holds at most the server's limit (16 MiB with BIG-REQUESTS).
+            if bytes.len() + 64 < self.x.maximum_request_bytes() {
+                self.x.change_property8(PropMode::REPLACE, request.requestor, property, request.target, bytes)?;
+                answered = true;
+            }
+        }
+        let reply = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: request.time,
+            requestor: request.requestor,
+            selection: request.selection,
+            target: request.target,
+            property: if answered { property } else { x11rb::NONE },
+        };
+        self.x.send_event(false, request.requestor, EventMask::NO_EVENT, reply)?;
+        self.x.flush()?;
+        Ok(())
+    }
+}

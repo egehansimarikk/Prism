@@ -1,0 +1,301 @@
+import { Spinner, ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, IconButton, TextField } from "theme.slint";
+import { Shell, TabRow } from "state.slint";
+
+export component SiteIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <string> initial;
+    width: 18px;
+    height: 18px;
+    if root.has-icon: Image { source: root.icon; width: 16px; height: 16px; image-fit: contain; }
+    if !root.has-icon: Rectangle {
+        border-radius: 9px;
+        background: Theme.primary-container;
+        Text {
+            text: root.initial;
+            font-size: 10px;
+            font-weight: 700;
+            color: Theme.on-primary-container;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TabIcon inherits Rectangle {
+    in property <TabRow> tab;
+    width: 18px;
+    height: 18px;
+    if root.tab.loading: Spinner { width: 18px; height: 18px; indeterminate: true; }
+    if !root.tab.loading && root.tab.sleeping: Icon { icon: Icons.moon; size: 16px; }
+    if !root.tab.loading && !root.tab.sleeping: SiteIcon { icon: root.tab.icon; has-icon: root.tab.has-icon; initial: root.tab.initial; }
+}
+
+// Shared by both strips: select, middle-click close, context menu, drag to reorder.
+component TabTouch inherits TouchArea {
+    in property <int> id;
+    // Distance of one slot, along the strip.
+    in property <length> slot;
+    in property <bool> sideways: true;
+    private property <length> moved-by: sideways ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y;
+    out property <bool> dragging: self.pressed && abs(moved-by / 1px) > 12;
+    mouse-cursor: dragging ? MouseCursor.grabbing : MouseCursor.default;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Shell.tab-command("select", root.id); }
+        if (e.kind == PointerEventKind.up) {
+            if (e.button == PointerEventButton.middle) { Shell.tab-command("close", root.id); }
+            if (e.button == PointerEventButton.right) { Shell.tab-command("menu", root.id); }
+            if (e.button == PointerEventButton.left && abs(moved-by / 1px) > root.slot / 2px) {
+                Shell.move-tab(root.id, round(moved-by / root.slot));
+            }
+        }
+    }
+    double-clicked => { Shell.tab-command("pin", root.id); }
+}
+
+component TabChip inherits Rectangle {
+    in property <TabRow> tab;
+
+    min-width: tab.pinned ? 44px : 72px;
+    preferred-width: tab.pinned ? 44px : 220px;
+    max-width: tab.pinned ? 44px : 240px;
+    horizontal-stretch: 1;
+    border-top-left-radius: Theme.shape-md;
+    border-top-right-radius: Theme.shape-md;
+    background: tab.active ? Theme.surface : ta.has-hover || tab.shown ? Theme.surface-container-high : transparent;
+    opacity: ta.dragging ? 0.6 : 1;
+    animate background { duration: Theme.motion-short; }
+    clip: true;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: tab.title;
+    accessible-action-default => { Shell.tab-command("select", root.tab.id); }
+
+    ta := TabTouch { id: root.tab.id; slot: root.width + 2px; }
+
+    if root.tab.grouped: Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        background: root.tab.group-color;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: root.tab.pinned ? 12px : 4px;
+        spacing: 8px;
+        alignment: root.tab.pinned ? center : stretch;
+        TabIcon { y: (parent.height - self.height) / 2; tab: root.tab; opacity: root.tab.sleeping ? 0.6 : 1; }
+        if !root.tab.pinned: Text {
+            text: root.tab.title;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: Theme.label-lg;
+            font-weight: root.tab.active ? 600 : 400;
+            color: root.tab.active ? Theme.on-surface : Theme.on-surface-variant;
+        }
+        if !root.tab.pinned && (root.tab.audible || root.tab.muted): IconButton {
+            y: (parent.height - self.height) / 2;
+            size: 24px;
+            icon-size: 14px;
+            icon: root.tab.muted ? Icons.muted : Icons.volume;
+            tooltip: root.tab.muted ? "Unmute tab" : "Mute tab";
+            clicked => { Shell.tab-command("mute", root.tab.id); }
+        }
+        if !root.tab.pinned: IconButton {
+            y: (parent.height - self.height) / 2;
+            size: 26px;
+            icon-size: 14px;
+            icon: Icons.close;
+            tooltip: "Close tab (Ctrl+W)";
+            clicked => { Shell.tab-command("close", root.tab.id); }
+        }
+    }
+    // Pinned tabs have no room for a button; show the state.
+    if root.tab.pinned && (root.tab.audible || root.tab.muted): Icon {
+        x: parent.width - 15px;
+        y: 3px;
+        size: 11px;
+        icon: root.tab.muted ? Icons.muted : Icons.volume;
+        tint: Theme.primary;
+    }
+}
+
+component GroupChip inherits Rectangle {
+    in property <TabRow> group;
+    width: label.preferred-width + 20px;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up) {
+                if (e.button == PointerEventButton.right) { Shell.tab-command("edit-group", root.group.id); }
+                if (e.button == PointerEventButton.left) { Shell.tab-command("toggle-group", root.group.id); }
+            }
+        }
+    }
+    accessible-role: button;
+    accessible-label: "Tab group " + group.title;
+    accessible-action-default => { Shell.tab-command("toggle-group", root.group.id); }
+    Rectangle {
+        height: 24px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        background: ta.has-hover ? root.group.group-color.brighter(0.1) : root.group.group-color;
+        label := Text {
+            width: parent.width;
+            height: parent.height;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: (root.group.title == "" ? "•" : root.group.title) + (root.group.collapsed ? "  " + root.group.count : "");
+            font-size: Theme.label-md;
+            font-weight: 700;
+            color: #ffffff;
+        }
+    }
+}
+
+export component TabStrip inherits Rectangle {
+    height: Shell.compact ? 38px : 44px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: Shell.compact ? 6px : 8px;
+        spacing: 2px;
+        for tab in Shell.tabs: Rectangle {
+            horizontal-stretch: tab.kind == 0 ? 1 : 0;
+            max-width: tab.kind == 1 ? group.width : tab.pinned ? 44px : 240px;
+            min-width: tab.kind == 1 ? group.width : tab.pinned ? 44px : 48px;
+            if tab.kind == 0: TabChip { width: parent.width; height: parent.height; tab: tab; }
+            group := GroupChip { visible: tab.kind == 1; height: parent.height; group: tab; }
+        }
+        IconButton {
+            y: 1px;
+            size: 30px;
+            icon-size: 18px;
+            icon: Icons.add;
+            tooltip: "New tab (Ctrl+T)";
+            clicked => { Shell.command("new-tab"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+component SideTab inherits Rectangle {
+    in property <TabRow> tab;
+    height: 38px;
+    border-radius: Theme.shape-md;
+    background: tab.active ? Theme.secondary-container : ta.has-hover || tab.shown ? Theme.surface-container-high : transparent;
+    opacity: ta.dragging ? 0.6 : 1;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: tab.title;
+    accessible-action-default => { Shell.tab-command("select", root.tab.id); }
+    ta := TabTouch { id: root.tab.id; slot: root.height + 2px; sideways: false; }
+    if root.tab.grouped: Rectangle { x: 2px; y: 8px; width: 3px; height: parent.height - 16px; border-radius: 1.5px; background: root.tab.group-color; }
+    HorizontalLayout {
+        padding-left: root.tab.grouped ? 16px : 10px;
+        padding-right: 4px;
+        spacing: 10px;
+        TabIcon { y: (parent.height - self.height) / 2; tab: root.tab; }
+        Text {
+            text: root.tab.title;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: Theme.label-lg;
+            color: root.tab.active ? Theme.on-secondary-container : Theme.on-surface;
+        }
+        if root.tab.pinned: Icon { y: (parent.height - self.height) / 2; icon: Icons.pin; size: 14px; }
+        if root.tab.audible || root.tab.muted: IconButton {
+            y: (parent.height - self.height) / 2;
+            size: 26px;
+            icon-size: 14px;
+            icon: root.tab.muted ? Icons.muted : Icons.volume;
+            tooltip: root.tab.muted ? "Unmute tab" : "Mute tab";
+            clicked => { Shell.tab-command("mute", root.tab.id); }
+        }
+        if ta.has-hover || root.tab.active: IconButton {
+            y: (parent.height - self.height) / 2;
+            size: 26px;
+            icon-size: 14px;
+            icon: Icons.close;
+            tooltip: "Close tab (Ctrl+W)";
+            clicked => { Shell.tab-command("close", root.tab.id); }
+        }
+    }
+}
+
+component SideGroup inherits Rectangle {
+    in property <TabRow> group;
+    height: 32px;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up) {
+                if (e.button == PointerEventButton.right) { Shell.tab-command("edit-group", root.group.id); }
+                if (e.button == PointerEventButton.left) { Shell.tab-command("toggle-group", root.group.id); }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Icon { y: (parent.height - self.height) / 2; icon: root.group.collapsed ? Icons.right : Icons.down; size: 18px; }
+        Rectangle { y: (parent.height - self.height) / 2; width: 12px; height: 12px; border-radius: 6px; background: root.group.group-color; }
+        Text {
+            text: root.group.title == "" ? "Unnamed group" : root.group.title;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            font-weight: 600;
+            color: Theme.on-surface;
+        }
+        Text { text: root.group.count; vertical-alignment: center; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+    }
+}
+
+export component TabSidebar inherits Rectangle {
+    width: Shell.vertical-width;
+    background: Theme.surface-container;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 4px;
+            TextField {
+                horizontal-stretch: 1;
+                height: 36px;
+                placeholder: "Search tabs";
+                leading-icon: Icons.search;
+                text <=> Shell.tab-filter;
+                edited(text) => { Shell.filter-tabs(text); }
+            }
+            IconButton { y: -2px; icon: Icons.add; tooltip: "New tab (Ctrl+T)"; clicked => { Shell.command("new-tab"); } }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                padding-right: 10px;
+                for tab in Shell.tabs: VerticalLayout {
+                    if tab.kind == 0: SideTab { tab: tab; }
+                    if tab.kind == 1: SideGroup { group: tab; }
+                }
+            }
+        }
+    }
+    // Drag the edge to resize.
+    edge := TouchArea {
+        x: parent.width - 5px;
+        width: 5px;
+        mouse-cursor: ew-resize;
+        moved => {
+            Shell.vertical-width = clamp(Shell.vertical-width + self.mouse-x - self.pressed-x, 180px, 480px);
+        }
+        pointer-event(e) => { if (e.kind == PointerEventKind.up) { Shell.command("save-vertical-width"); } }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: edge.has-hover ? Theme.primary : Theme.outline-variant; }
+}

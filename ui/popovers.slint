@@ -1,0 +1,482 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog } from "theme.slint";
+import { Shell, Popover, MenuRow, PermissionRow } from "state.slint";
+import { SiteIcon } from "tabs.slint";
+import { WebSurface } from "page.slint";
+
+component Row inherits Rectangle {
+    in property <MenuRow> entry;
+    callback chosen();
+    height: entry.separator ? 9px : 38px;
+    background: ta.has-hover && entry.enabled ? Theme.on-surface.with-alpha(0.08) : transparent;
+    accessible-role: button;
+    accessible-label: entry.text;
+    accessible-action-default => { root.chosen(); }
+    if root.entry.separator: Divider { y: 4px; }
+    if !root.entry.separator: HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 12px;
+        Icon { y: (parent.height - self.height) / 2; icon: root.entry.checked ? Icons.check : root.entry.icon; size: 18px; opacity: root.entry.enabled ? 1 : 0.4; }
+        Text {
+            text: root.entry.text;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Theme.on-surface;
+            opacity: root.entry.enabled ? 1 : 0.4;
+        }
+        if root.entry.trailing != "": Text { text: root.entry.trailing; vertical-alignment: center; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+    }
+    ta := TouchArea {
+        enabled: root.entry.enabled && !root.entry.separator;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.chosen(); }
+    }
+}
+
+component MenuList inherits Sheet {
+    in property <[MenuRow]> rows;
+    callback chosen(string);
+    width: 310px;
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        for row in root.rows: Row { entry: row; chosen => { root.chosen(row.id); } }
+    }
+}
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> action;
+    callback clicked();
+    height: 48px;
+    padding-left: 16px;
+    padding-right: 6px;
+    Text { text: root.text; horizontal-stretch: 1; vertical-alignment: center; font-size: Theme.title-md; font-weight: 600; color: Theme.on-surface; overflow: elide; }
+    if root.action != "": TextButton { y: 4px; text: root.action; clicked => { root.clicked(); } }
+}
+
+component Downloads inherits Sheet {
+    width: 400px;
+    VerticalLayout {
+        padding-bottom: 8px;
+        Heading { text: "Downloads"; action: "Show all"; clicked => { Shell.command("open-downloads"); } }
+        if Shell.downloads.length == 0: Text { height: 60px; text: "Nothing downloaded yet"; horizontal-alignment: center; vertical-alignment: center; color: Theme.on-surface-variant; }
+        for row in Shell.downloads: Rectangle {
+            height: 62px;
+            background: ta.has-hover ? Theme.on-surface.with-alpha(0.06) : transparent;
+            ta := TouchArea { enabled: row.state == "completed"; mouse-cursor: self.enabled ? pointer : default; clicked => { Shell.item("download-open", row.id); } }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 4px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { text: row.name; overflow: elide; min-width: 0px; color: Theme.on-surface; }
+                    if row.state == "active" || row.state == "paused": LinearProgress { progress: row.progress; }
+                    Text { text: row.detail; font-size: Theme.label-md; overflow: elide; min-width: 0px; color: row.state == "failed" ? Theme.error : Theme.on-surface-variant; }
+                }
+                if row.state == "active": IconButton { y: 11px; icon: Icons.pause; tooltip: "Pause"; clicked => { Shell.item("download-pause", row.id); } }
+                if row.state == "paused": IconButton { y: 11px; icon: Icons.play; tooltip: "Resume"; clicked => { Shell.item("download-resume", row.id); } }
+                if row.state == "active" || row.state == "paused": IconButton { y: 11px; icon: Icons.close; tooltip: "Cancel"; clicked => { Shell.item("download-cancel", row.id); } }
+                if row.state == "completed": IconButton { y: 11px; icon: Icons.folder; tooltip: "Show in folder"; clicked => { Shell.item("download-folder", row.id); } }
+                if row.state == "failed" || row.state == "canceled": IconButton { y: 11px; icon: Icons.reload; tooltip: "Try again"; clicked => { Shell.item("download-retry", row.id); } }
+            }
+        }
+    }
+}
+
+component Permission inherits HorizontalLayout {
+    in property <PermissionRow> entry;
+    height: 40px;
+    spacing: 8px;
+    Text { text: root.entry.label; horizontal-stretch: 1; vertical-alignment: center; color: Theme.on-surface; }
+    for label[i] in ["Default", "Allow", "Block"]: Rectangle {
+        y: 5px;
+        height: 30px;
+        width: 64px;
+        border-radius: 15px;
+        background: root.entry.value == i ? (i == 2 ? Theme.error-container : Theme.secondary-container) : ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+        accessible-role: radio-button;
+        accessible-label: root.entry.label + ": " + label;
+        accessible-checked: root.entry.value == i;
+        accessible-action-default => { Shell.set-permission(root.entry.key, i); }
+        Text { text: label; font-size: Theme.label-md; font-weight: 600; color: root.entry.value == i ? (i == 2 ? Theme.on-error-container : Theme.on-secondary-container) : Theme.on-surface-variant; }
+        ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.set-permission(root.entry.key, i); } }
+    }
+}
+
+component SitePanel inherits Sheet {
+    width: 400px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text { text: Shell.site-host; font-size: Theme.title-md; font-weight: 600; overflow: elide; color: Theme.on-surface; }
+        HorizontalLayout {
+            spacing: 12px;
+            Icon { y: 2px; icon: Shell.secure ? Icons.lock : Icons.warning; tint: Shell.secure ? Theme.success : Theme.error; }
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text { text: Shell.site-security; wrap: word-wrap; color: Theme.on-surface; }
+                if Shell.site-issuer != "": Text { text: "Certificate from " + Shell.site-issuer; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                if Shell.site-expiry != "": Text { text: Shell.site-expiry; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+            }
+        }
+        Divider { }
+        HorizontalLayout {
+            spacing: 12px;
+            Icon { y: 10px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface-variant; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Block ads, trackers and cookie banners"; wrap: word-wrap; color: Theme.on-surface; }
+                Text { text: Shell.shield ? Shell.blocked + " blocked on this page" : "Off for this site"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+            }
+            Switch { y: 4px; checked: Shell.shield; toggled => { Shell.command("toggle-shield"); } }
+        }
+        if Shell.popup-blocked: TonalButton { text: "Show the blocked pop-up"; clicked => { Shell.command("show-popup"); } }
+        Divider { }
+        VerticalLayout { for row in Shell.permissions: Permission { entry: row; } }
+        if Shell.site-scripts.length > 0: Divider { }
+        VerticalLayout { for row in Shell.site-scripts: Row { entry: row; chosen => { Shell.item("script", row.id); } } }
+        HorizontalLayout {
+            spacing: 8px;
+            TextButton { text: "Delete this site's data"; clicked => { Shell.command("clear-site"); } }
+        }
+    }
+}
+
+component MediaHub inherits Sheet {
+    width: 360px;
+    VerticalLayout {
+        padding-bottom: 8px;
+        Heading { text: "Media"; }
+        for row in Shell.media: Rectangle {
+            height: 104px;
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 2px;
+                Text { text: row.title; overflow: elide; font-weight: 600; color: Theme.on-surface; TouchArea { mouse-cursor: pointer; clicked => { Shell.item("media-show", row.view); } } }
+                Text { text: row.artist; overflow: elide; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                HorizontalLayout {
+                    alignment: center;
+                    IconButton { icon: Icons.skip-previous; tooltip: "Previous"; enabled: row.previous; clicked => { Shell.item("media-previous", row.view); } }
+                    IconButton { icon: row.playing ? Icons.pause : Icons.play; selected: true; tooltip: row.playing ? "Pause" : "Play"; clicked => { Shell.item("media-toggle", row.view); } }
+                    IconButton { icon: Icons.skip-next; tooltip: "Next"; enabled: row.next; clicked => { Shell.item("media-next", row.view); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LinearProgress { y: 6px; horizontal-stretch: 1; progress: max(0, row.position); }
+                    Text { text: row.time; font-size: Theme.label-sm; color: Theme.on-surface-variant; }
+                }
+            }
+        }
+    }
+}
+
+component Profiles inherits Sheet {
+    width: 300px;
+    VerticalLayout {
+        padding-bottom: 8px;
+        Heading { text: "Profiles"; }
+        for row in Shell.profiles: Rectangle {
+            height: 48px;
+            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            accessible-role: button;
+            accessible-label: row.name;
+            accessible-action-default => { Shell.item("profile", row.id); }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                Rectangle { y: 8px; width: 32px; height: 32px; border-radius: 16px; background: row.color; Text { text: row.avatar; font-size: 17px; } }
+                Text { text: row.name; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: Theme.on-surface; }
+                if row.current: Icon { y: 14px; icon: Icons.check; tint: Theme.primary; }
+            }
+            ta := TouchArea { enabled: !row.current; mouse-cursor: self.enabled ? pointer : default; clicked => { Shell.item("profile", row.id); } }
+        }
+        Divider { }
+        Row { entry: { id: "", text: "Add a profile…", icon: Icons.add, enabled: true }; chosen => { Shell.command("new-profile"); } }
+        Row { entry: { id: "", text: "Manage profiles", icon: Icons.tune, enabled: true }; chosen => { Shell.command("manage-profiles"); } }
+    }
+}
+
+component Logins inherits Sheet {
+    width: 300px;
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        for row in Shell.accounts: Rectangle {
+            height: 50px;
+            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            accessible-role: button;
+            accessible-label: "Fill in " + row.username;
+            accessible-action-default => { Shell.item("fill", row.id); }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+                Icon { y: 15px; icon: Icons.key; }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: row.username == "" ? "(no user name)" : row.username; overflow: elide; min-width: 0px; color: Theme.on-surface; }
+                    Text { text: row.site; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                }
+            }
+            ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.item("fill", row.id); } }
+        }
+        Divider { }
+        Row { entry: { id: "", text: "Manage passwords", icon: Icons.tune, enabled: true }; chosen => { Shell.command("manage-passwords"); } }
+    }
+}
+
+component ExtensionList inherits Sheet {
+    width: 320px;
+    VerticalLayout {
+        padding-bottom: 8px;
+        Heading { text: "Extensions"; action: "Manage"; clicked => { Shell.command("open-extensions"); } }
+        for row in Shell.extensions: Rectangle {
+            height: 44px;
+            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.item("extension", row.id); } }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 6px;
+                spacing: 12px;
+                SiteIcon { y: 13px; icon: row.icon; has-icon: row.has-icon; initial: row.initial; }
+                Text { text: row.name; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; min-width: 0px; color: Theme.on-surface; }
+                IconButton { y: 2px; icon: Icons.pin; selected: row.pinned; icon-size: 18px; tooltip: row.pinned ? "Hide from the toolbar" : "Show in the toolbar"; clicked => { Shell.item("extension-pin", row.id); } }
+            }
+        }
+    }
+}
+
+component GroupEditor inherits Sheet {
+    width: 280px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        TextField { placeholder: "Group name"; text <=> Shell.group-name; edited(t) => { Shell.rename-group(t); } accepted => { Shell.command("close-popover"); } }
+        HorizontalLayout {
+            alignment: space-between;
+            for c[i] in Shell.group-colors: Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 13px;
+                background: c;
+                border-width: Shell.group-color == i ? 3px : 0px;
+                border-color: Theme.on-surface;
+                accessible-role: button;
+                accessible-label: "Colour " + (i + 1);
+                TouchArea { mouse-cursor: pointer; clicked => { Shell.item("group-color", i); } }
+            }
+        }
+        Divider { }
+        Row { entry: { text: "New tab in this group", icon: Icons.add, enabled: true }; chosen => { Shell.command("group-new-tab"); } }
+        Row { entry: { text: "Ungroup", icon: Icons.open-external, enabled: true }; chosen => { Shell.command("group-dissolve"); } }
+        Row { entry: { text: "Close all its tabs", icon: Icons.close, enabled: true }; chosen => { Shell.command("group-close"); } }
+    }
+}
+
+component Capture inherits Sheet {
+    width: 300px;
+    VerticalLayout {
+        padding-bottom: 8px;
+        Heading { text: "Screenshot"; }
+        Row { entry: { text: "Copy what is visible", icon: Icons.copy, enabled: true }; chosen => { Shell.command("shot-copy"); } }
+        Row { entry: { text: "Save what is visible…", icon: Icons.save, enabled: true }; chosen => { Shell.command("shot-save"); } }
+        Row { entry: { text: "Copy the whole page", icon: Icons.copy, enabled: true }; chosen => { Shell.command("page-copy"); } }
+        Row { entry: { text: "Save the whole page…", icon: Icons.save, enabled: true }; chosen => { Shell.command("page-save"); } }
+    }
+}
+
+component PrintPanel inherits Sheet {
+    width: 380px;
+    private property <int> paper;
+    private property <int> margin;
+    private property <bool> landscape;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text { text: "Save as PDF"; font-size: Theme.title-md; font-weight: 600; color: Theme.on-surface; }
+        Text { text: "Paper"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        SegmentedButton { options: ["A4", "Letter", "A3", "A5"]; selected <=> root.paper; }
+        Text { text: "Margins"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        SegmentedButton { options: ["Normal", "Narrow", "None"]; selected <=> root.margin; }
+        HorizontalLayout {
+            Text { text: "Landscape"; horizontal-stretch: 1; vertical-alignment: center; color: Theme.on-surface; }
+            Switch { checked <=> root.landscape; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { Shell.command("close-popover"); } }
+            FilledButton { text: "Save…"; clicked => { Shell.print-pdf(root.paper, root.landscape, root.margin); } }
+        }
+    }
+}
+
+component Suggestions inherits Sheet {
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        for row[i] in Shell.suggestions: Rectangle {
+            height: 42px;
+            background: i == Shell.suggestion ? Theme.secondary-container : ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 16px;
+                spacing: 14px;
+                Icon { y: 12px; size: 18px; icon: row.kind == "search" ? Icons.search : row.kind == "bookmark" ? Icons.star : row.kind == "tab" ? Icons.copy : row.kind == "history" ? Icons.history : Icons.globe; }
+                Text { text: row.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; color: Theme.on-surface; }
+                Text { text: row.kind == "tab" ? "Switch to this tab" : row.url; max-width: 320px; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.primary; }
+            }
+            ta := TouchArea { mouse-cursor: pointer; pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.choose-suggestion(i); } } }
+        }
+    }
+}
+
+// All popovers, above the page. `bar` is where the toolbar ends.
+export component Popovers inherits Rectangle {
+    in property <length> bar;
+    in property <length> omnibox-x;
+    in property <length> omnibox-width;
+    private property <length> right-edge: self.width - 10px;
+
+    function left-of(x: length, w: length) -> length { return clamp(x, 8px, max(8px, root.width - w - 8px)); }
+    function top-of(y: length, h: length) -> length { return clamp(y, 8px, max(8px, root.height - h - 8px)); }
+
+    // A press anywhere else closes the popover. The login list stays out of the way of typing.
+    if Shell.popover != Popover.none && Shell.popover != Popover.suggestions && Shell.popover != Popover.logins: TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
+    }
+    if Shell.popover == Popover.suggestions && Shell.suggestions.length > 0: Suggestions { x: root.omnibox-x; y: root.bar + 2px; width: root.omnibox-width; height: self.preferred-height; }
+    if Shell.popover == Popover.downloads: Downloads { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
+    if Shell.popover == Popover.menu: MenuList { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; rows: Shell.menu; chosen(id) => { Shell.command(id); } }
+    if Shell.popover == Popover.site: SitePanel { x: root.omnibox-x; y: root.bar; height: self.preferred-height; }
+    if Shell.popover == Popover.media: MediaHub { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
+    if Shell.popover == Popover.profiles: Profiles { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
+    if Shell.popover == Popover.context: MenuList {
+        x: root.left-of(Shell.anchor-x, self.width);
+        y: root.top-of(Shell.anchor-y, self.preferred-height);
+        height: self.preferred-height;
+        rows: Shell.context;
+        chosen(id) => { Shell.item("context", id); }
+    }
+    if Shell.popover == Popover.logins: Logins { x: root.left-of(Shell.anchor-x, self.width); y: root.top-of(Shell.anchor-y, self.preferred-height); height: self.preferred-height; }
+    if Shell.popover == Popover.extensions: ExtensionList { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
+    if Shell.popover == Popover.group: GroupEditor { x: root.left-of(Shell.anchor-x, self.width); y: root.top-of(Shell.anchor-y, self.preferred-height); height: self.preferred-height; }
+    if Shell.popover == Popover.capture: Capture { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
+    if Shell.popover == Popover.print: PrintPanel { x: (root.width - self.width) / 2; y: root.bar + 20px; height: self.preferred-height; }
+    if Shell.popover == Popover.extension: Sheet {
+        x: root.right-edge - self.width;
+        y: root.bar;
+        width: Shell.extension-width;
+        height: min(Shell.extension-height, root.height - root.bar - 12px);
+        WebSurface { width: parent.width; height: parent.height; surface: 2; cursor: default; }
+    }
+}
+
+export component PromptDialog inherits Dialog {
+    dialog-width: 460px;
+    dialog-height: body.preferred-height;
+    dismiss => { }
+    init => { if (Shell.prompt.has-input) { field.focus-input(); } else if (Shell.prompt.has-secret) { secret.focus-input(); } else { keys.focus(); } }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { Shell.prompt-answer(false); return accept; }
+            if (e.text == Key.Return) { Shell.prompt-answer(true); return accept; }
+            reject
+        }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text { text: Shell.prompt.title; wrap: word-wrap; font-size: 20px; color: Theme.on-surface; }
+            if Shell.prompt.message != "": Text { text: Shell.prompt.message; wrap: word-wrap; max-height: 300px; overflow: elide; color: Theme.on-surface-variant; }
+            for line in Shell.prompt.lines: HorizontalLayout {
+                spacing: 10px;
+                Text { text: "•"; color: Theme.primary; }
+                Text { text: line; wrap: word-wrap; horizontal-stretch: 1; color: Theme.on-surface; }
+            }
+            field := TextField { visible: Shell.prompt.has-input; height: Shell.prompt.has-input ? 44px : 0px; placeholder: Shell.prompt.input-label; text <=> Shell.prompt-input; accepted => { Shell.prompt-answer(true); } }
+            secret := TextField { visible: Shell.prompt.has-secret; height: Shell.prompt.has-secret ? 44px : 0px; placeholder: Shell.prompt.secret-label; secret: true; text <=> Shell.prompt-secret; accepted => { Shell.prompt-answer(true); } }
+            if Shell.prompt.has-remember: HorizontalLayout {
+                Text { text: "Remember for this site"; horizontal-stretch: 1; vertical-alignment: center; color: Theme.on-surface; }
+                Switch { checked <=> Shell.prompt-remember; }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                if Shell.prompt.reject != "": TextButton { text: Shell.prompt.reject; clicked => { Shell.prompt-answer(false); } }
+                if !Shell.prompt.danger: FilledButton { text: Shell.prompt.accept; clicked => { Shell.prompt-answer(true); } }
+                if Shell.prompt.danger: TextButton { text: Shell.prompt.accept; content-color: Theme.error; clicked => { Shell.prompt-answer(true); } }
+            }
+        }
+    }
+}
+
+// Bottom-left: the address under the pointer. Bottom-centre: messages.
+export component Notices inherits Rectangle {
+    in property <length> top-right;
+    if Shell.status != "": Rectangle {
+        x: 0px;
+        y: parent.height - self.height;
+        width: min(status.preferred-width + 20px, parent.width * 0.6);
+        height: 26px;
+        border-top-right-radius: 8px;
+        background: Theme.surface-container-high;
+        status := Text { x: 10px; width: parent.width - 20px; height: parent.height; text: Shell.status; overflow: elide; vertical-alignment: center; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+    }
+    if Shell.tooltip != "": Rectangle {
+        x: clamp(Shell.tooltip-x, 4px, parent.width - self.width - 4px);
+        y: clamp(Shell.tooltip-y + 20px, 4px, parent.height - self.height - 4px);
+        width: min(tip.preferred-width + 16px, 420px);
+        height: tip.preferred-height + 10px;
+        border-radius: 6px;
+        background: Theme.surface-container-highest;
+        tip := Text { x: 8px; y: 5px; width: min(self.preferred-width, 404px); text: Shell.tooltip; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface; }
+    }
+    if Shell.offer-save: Sheet {
+        x: parent.width - self.width - 16px;
+        y: root.top-right + 8px;
+        width: 380px;
+        height: self.preferred-height;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            Text { text: Shell.offer-update ? "Update the saved password?" : "Save this password?"; font-size: Theme.title-md; font-weight: 600; color: Theme.on-surface; }
+            Text { text: (Shell.offer-user == "" ? "" : Shell.offer-user + " · ") + Shell.offer-site; overflow: elide; color: Theme.on-surface-variant; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 4px;
+                if !Shell.offer-update: TextButton { text: "Never here"; clicked => { Shell.command("login-never"); } }
+                TextButton { text: "Not now"; clicked => { Shell.command("login-skip"); } }
+                FilledButton { text: Shell.offer-update ? "Update" : "Save"; clicked => { Shell.command("login-save"); } }
+            }
+        }
+    }
+    if Shell.toast != "": Rectangle {
+        y: parent.height - self.height - 24px;
+        width: min(message.preferred-width + 24px, parent.width - 48px);
+        height: max(48px, message.preferred-height);
+        border-radius: Theme.shape-sm;
+        background: Shell.toast-error ? Theme.error-container : Theme.on-surface;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000055;
+        TouchArea { }
+        message := HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 6px;
+            spacing: 8px;
+            Text { text: Shell.toast; max-width: 560px; wrap: word-wrap; vertical-alignment: center; color: Shell.toast-error ? Theme.on-error-container : Theme.surface; }
+            if Shell.toast-action != "": TextButton { y: 4px; text: Shell.toast-action; content-color: Theme.dark ? Theme.light-primary : Theme.dark-primary; clicked => { Shell.command("toast-action"); } }
+            IconButton { y: 8px; size: 32px; icon-size: 16px; icon: Icons.close; tooltip: "Dismiss"; clicked => { Shell.command("toast-close"); } }
+        }
+    }
+}

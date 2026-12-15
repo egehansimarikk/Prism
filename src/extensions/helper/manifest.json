@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Prism Helper",
+  "version": "1.0",
+  "description": "Part of Prism: switches extensions on and off and tells them about tabs.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoDz0IEcbYkvzVxaZYbqvsYsxEHhhlnMJ49wV/QO+zrCLp3FWrOSirYe+rQD+lAhZk18R2gbdrnfrOIW9kIn9+HKKrxAg7iEX1LNIO+S85WVbRdzLDM5Bc69Q9XUQdjpVEKc5Uu1Pgs2ZV0reFhNEDSS/Sj4wB5uyYiUsuGuOHI07I3lxykt9ezGYTcr2G/+KOpqHJVVU3EJFkDM25HIAc8m30V5Sd64Tb4WcmiKhP89j77lhP3ZCaFc01iukhILCsyXEU1QHNoY4Y6fEmCF+WnbAALiIjbdhELvE6EkDjepNU1mLGW2lIdJt1nju+RtHMo6WajIElv+Ckra9zfpYKwIDAQAB",
+  "permissions": ["management", "debugger"]
+}

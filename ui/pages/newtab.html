@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>New Tab</title>
+<meta name="prism-token" content="__TOKEN__">
+<meta name="color-scheme" content="dark light">
+<style>
+  /* Material You 3 roles. Accent roles (--lp, --dp, ...) are set by newtab.js. */
+  :root {
+    color-scheme: dark;
+    --bg:#141218; --bg-image:none; --fg:#e6e0e9; --muted:#cac4d0; --outline:#938f99;
+    --field:#2b2930; --field-hi:#36343b; --sheet:#211f26;
+    --accent:var(--dp); --on-accent:var(--dop); --pc:var(--dpc);
+    --tonal:var(--dsc); --on-tonal:var(--dosc);
+    --dim:0.35;
+    /* Swatch previews follow the colour scheme, never the active theme. */
+    --sw-a:var(--dpc); --sw-b:var(--dsc); --sw-base:#1d1b20;
+    --ease:cubic-bezier(.2,0,0,1);
+    --elev1:0 1px 2px rgba(0,0,0,.30), 0 1px 3px 1px rgba(0,0,0,.15);
+    --elev2:0 1px 2px rgba(0,0,0,.30), 0 2px 6px 2px rgba(0,0,0,.15);
+    --elev3:0 4px 8px 3px rgba(0,0,0,.15), 0 1px 3px rgba(0,0,0,.30);
+    --opc:var(--dopc);
+    /* Glass surfaces: search pill, tiles, weather card, round button. */
+    --glass:rgba(28,28,34,.82); --glass-hi:rgba(44,44,52,.90); --glass-border:rgba(255,255,255,.12); --glass-spec:rgba(255,255,255,.10);
+    --cloud:#dfe3ea; --sun:#ffc940; --moon:#d7dcff; --drop:#6cb8ff; --bolt:#ffd23f;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg:#fef7ff; --fg:#1d1b20; --muted:#49454f; --outline:#79747e;
+      --field:#ece6f0; --field-hi:#e6e0e9; --sheet:#f3edf7;
+      --accent:var(--lp); --on-accent:var(--lop); --pc:var(--lpc);
+      --tonal:var(--lsc); --on-tonal:var(--losc);
+      --sw-a:var(--lpc); --sw-b:var(--lsc); --sw-base:#fef7ff;
+      --opc:var(--lopc);
+      --glass:rgba(255,255,255,.82); --glass-hi:rgba(255,255,255,.94); --glass-border:rgba(0,0,0,.10); --glass-spec:rgba(255,255,255,.9);
+      --cloud:#9aa5b5; --sun:#f0a500; --moon:#7b86c9; --drop:#2f8fe6; --bolt:#e8a700;
+    }
+  }
+  body[data-theme="tonal_gradient"] {
+    --bg-image: radial-gradient(120% 90% at 8% 0%, var(--pc) 0%, transparent 62%),
+                radial-gradient(90% 80% at 100% 100%, var(--tonal) 0%, transparent 58%);
+  }
+  body[data-theme="oled_black"] {
+    color-scheme: dark;
+    --bg:#000; --bg-image:none; --fg:#e6e0e9; --muted:#aaa4b0; --outline:#5d5a62;
+    --field:#141316; --field-hi:#1f1d22; --sheet:#0e0d10;
+    --accent:var(--dp); --on-accent:var(--dop); --tonal:#1d1b20; --on-tonal:#e6e0e9;
+  }
+  body[data-theme="midnight"] {
+    color-scheme: dark;
+    --bg:#080c26;
+    --bg-image: radial-gradient(110% 80% at 85% 0%, #2c3580 0%, transparent 60%),
+                linear-gradient(180deg, #10174a 0%, #060920 100%);
+    --fg:#e1e3f8; --muted:#b7bcde; --outline:#6b72a6;
+    --field:#1a2156; --field-hi:#242c68; --sheet:#121946;
+    --accent:#bac3ff; --on-accent:#1a2a70; --tonal:#2b3374; --on-tonal:#dde1ff;
+  }
+  body[data-theme="forest_slate"] {
+    color-scheme: dark;
+    --bg:#0c1311;
+    --bg-image: radial-gradient(100% 80% at 12% 0%, #24433b 0%, transparent 60%),
+                linear-gradient(180deg, #16221f 0%, #0a0f0e 100%);
+    --fg:#dde5e1; --muted:#b0bdb7; --outline:#6f817a;
+    --field:#1c2a26; --field-hi:#263731; --sheet:#141f1c;
+    --accent:#94d3bb; --on-accent:#003829; --tonal:#2b3e37; --on-tonal:#cfe9dd;
+  }
+  /* A wallpaper under a dim overlay: light text, translucent surfaces. */
+  body.wp {
+    color-scheme: dark;
+    --fg:#fff; --muted:rgba(255,255,255,.88); --outline:rgba(255,255,255,.45);
+    --field:rgba(30,28,36,.74); --field-hi:rgba(44,42,50,.86); --sheet:rgba(28,27,33,.94);
+    --accent:var(--dp); --on-accent:var(--dop); --tonal:var(--dsc); --on-tonal:var(--dosc);
+  }
+
+  /* Dark themes and wallpapers always use the dark glass, whatever the colour scheme. */
+  body[data-theme="oled_black"], body[data-theme="midnight"], body[data-theme="forest_slate"], body.wp {
+    --glass:rgba(28,28,34,.82); --glass-hi:rgba(44,44,52,.90); --glass-border:rgba(255,255,255,.12); --glass-spec:rgba(255,255,255,.10);
+    --cloud:#dfe3ea; --sun:#ffc940; --moon:#d7dcff; --drop:#6cb8ff; --bolt:#ffd23f;
+    --pc:var(--dpc); --opc:var(--dopc); /* keep the badge colours a matching pair */
+  }
+  /* Tinted translucent surfaces with a specular top edge. No backdrop-filter: a dozen live
+     blurs over a full-bleed wallpaper force a re-blur every frame in WebKitGTK under XWayland.
+     Only the search pill (below) keeps one. */
+  .glass {
+    background:var(--glass); border:1px solid var(--glass-border); box-sizing:border-box;
+    box-shadow:inset 0 1px 0 var(--glass-spec), 0 1px 3px rgba(0,0,0,.18);
+  }
+
+  html, body { height:100%; margin:0; }
+  body {
+    background-color:var(--bg); background-image:var(--bg-image); 
+    color:var(--fg); font-family:system-ui,"Cantarell","Inter",sans-serif; overflow:hidden;
+    transition: background-color .3s var(--ease), color .3s var(--ease);
+  }
+  #wall { position:fixed; inset:0; background:center/cover no-repeat; will-change:opacity; contain:strict; opacity:0; transition:opacity .4s var(--ease); }
+  #wall::after { content:""; position:absolute; inset:0; background:#000; opacity:var(--dim); }
+  body.wp #wall { opacity:1; }
+  body.wp h1, body.wp .hint, body.wp .label, body.wp .w-city { text-shadow:0 1px 3px rgba(0,0,0,.6); }
+
+  /* One centred column in the upper middle: wallpaper art on the right stays visible. */
+  main {
+    position:relative; height:100%; box-sizing:border-box; overflow-y:auto; scrollbar-width:none;
+    padding:clamp(40px,16vh,180px) 24px 88px; display:flex; flex-direction:column; align-items:center;
+  }
+  main::-webkit-scrollbar { display:none; }
+  .col { width:min(740px,100%); display:flex; flex-direction:column; align-items:center; gap:28px; }
+  header.brand { display:flex; align-items:center; justify-content:center; gap:12px; }
+  .logo svg { display:block; width:36px; height:36px; filter:drop-shadow(0 2px 6px rgba(0,0,0,.25)); }
+  h1 { margin:0; font-weight:600; font-size:26px; letter-spacing:-0.2px; }
+
+  /* Search: a wide glass pill with the omnibox focus ring. */
+  form { width:100%; }
+  .field {
+    position:relative; display:flex; align-items:center; gap:12px; height:48px; padding:0 20px 0 14px;
+    box-sizing:border-box; border-radius:24px; cursor:text;
+    -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); contain:layout style;
+    transition: background-color .12s var(--ease), box-shadow .12s var(--ease), border-color .12s var(--ease);
+  }
+  .field:hover { background:var(--glass-hi); }
+  .field:focus-within { background:var(--glass-hi); border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+  .field svg, .field img { flex:none; width:20px; height:20px; }
+  .field svg { fill:var(--muted); }
+  .field img { object-fit:contain; border-radius:4px; }
+  .field input {
+    flex:1; min-width:0; height:100%; border:0; padding:0; margin:0; background:transparent; outline:none;
+    font:inherit; font-size:16px; color:var(--fg); caret-color:var(--fg);
+  }
+  .field input::placeholder { color:var(--muted); opacity:1; }
+  .field input::selection { background:color-mix(in srgb, var(--accent) 35%, transparent); color:var(--fg); }
+  .hint { position:fixed; left:0; right:0; bottom:26px; text-align:center; color:var(--muted); margin:0; font-size:12px; pointer-events:none; }
+
+  /* Shortcut tiles: eight to a row. */
+  .tiles { width:100%; display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:18px; }
+  .tile { position:relative; display:flex; flex-direction:column; align-items:center; gap:8px; min-width:0; }
+  .cardbox { position:relative; width:64px; height:64px; }
+  .card {
+    display:grid; place-items:center; width:64px; height:64px; border-radius:16px; color:inherit; contain:layout style paint;
+    transition: transform .15s var(--ease), background-color .15s var(--ease);
+  }
+  .tile:hover .card, .card:focus-visible { background:var(--glass-hi); transform:translateY(-2px); }
+  .card:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* A soft plate keeps dark monochrome icons (GitHub, ...) visible on dark glass. */
+  .card img { width:32px; height:32px; padding:4px; box-sizing:content-box; object-fit:contain; border-radius:10px; background:rgba(255,255,255,.9); }
+  .badge {
+    width:32px; height:32px; border-radius:8px; display:grid; place-items:center; font-size:16px; font-weight:600;
+    background:var(--pc); color:var(--opc); text-transform:uppercase;
+  }
+  .card svg { width:28px; height:28px; fill:var(--muted); }
+  .label {
+    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; width:100%;
+    font-size:12px; line-height:1.25; text-align:center; color:var(--fg); text-decoration:none; word-break:break-word;
+  }
+  .more {
+    position:absolute; top:3px; right:3px; width:22px; height:22px; border-radius:11px; display:grid; place-items:center;
+    background:rgba(20,20,24,.62); color:#fff; font-size:11px; letter-spacing:-1px; line-height:1; opacity:0;
+    transition:opacity .12s var(--ease);
+  }
+  .tile:hover .more, .tile:focus-within .more, .tile.menu-open .more { opacity:1; }
+  .more:hover { background:rgba(20,20,24,.85); }
+
+  #tilemenu { position:fixed; z-index:30; min-width:150px; padding:6px 0; border-radius:12px; box-shadow:var(--elev3); display:none;
+    background:var(--sheet); }
+  #tilemenu.open { display:block; }
+  #tilemenu button { display:block; width:100%; padding:9px 16px; text-align:left; font-size:14px; color:var(--fg); }
+  #tilemenu button:hover, #tilemenu button:focus-visible { background:color-mix(in srgb, var(--fg) 10%, transparent); outline:none; }
+
+  /* Weather card, top right. */
+  #weather { position:fixed; top:20px; right:20px; width:170px; padding:12px 14px; border-radius:16px; display:none; font-size:12px; contain:layout style paint; }
+  body.has-weather #weather { display:block; }
+  .w-city { font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .w-main { display:flex; align-items:center; gap:8px; margin:4px 0 2px; }
+  .w-main svg { width:32px; height:32px; flex:none; }
+  .w-temp { font-size:28px; font-weight:500; line-height:1; }
+  .w-range, .w-state { color:var(--muted); }
+  .w-state { padding:6px 0; }
+  .w-ic-cloud { fill:var(--cloud); } .w-ic-sun { fill:var(--sun); stroke:var(--sun); } .w-ic-moon { fill:var(--moon); }
+  .w-ic-drop { stroke:var(--drop); fill:none; } .w-ic-snow { stroke:var(--cloud); fill:none; } .w-ic-bolt { fill:var(--bolt); }
+  .w-ic-line { stroke:var(--cloud); fill:none; }
+  @media (max-width:560px) { body.has-weather #weather { display:none; } }
+  @media (max-width:720px) { .tiles { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+
+  /* Add / edit shortcut dialog */
+  #dscrim { position:fixed; inset:0; background:#000; opacity:0; pointer-events:none; transition:opacity .2s var(--ease); z-index:40; }
+  body.dialog-open #dscrim { opacity:.4; pointer-events:auto; }
+  #dialog {
+    position:fixed; z-index:41; left:50%; top:50%; width:min(380px, calc(100vw - 32px)); padding:24px; border-radius:28px;
+    box-sizing:border-box; transform:translate(-50%,-48%) scale(.96); opacity:0; visibility:hidden; color:var(--fg);
+    background:var(--sheet); box-shadow:var(--elev3);
+    transition: transform .25s var(--ease), opacity .2s var(--ease), visibility 0s linear .25s;
+  }
+  body.dialog-open #dialog { transform:translate(-50%,-50%); opacity:1; visibility:visible; transition: transform .25s var(--ease), opacity .2s var(--ease), visibility 0s; }
+  #dialog h2 { margin:0 0 16px; font-size:22px; font-weight:400; }
+  .tf { display:block; margin-bottom:14px; font-size:12px; color:var(--muted); }
+  .tf input, .city-in {
+    display:block; width:100%; box-sizing:border-box; margin-top:4px; height:48px; padding:0 14px; border-radius:12px;
+    border:1px solid var(--outline); background:transparent; color:var(--fg); font:inherit; font-size:15px; outline:none;
+  }
+  .tf input:focus, .city-in:focus { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+  .city-in:disabled { opacity:.38; }
+  .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
+
+  /* Buttons */
+  button { font:inherit; color:inherit; border:0; background:none; padding:0; cursor:pointer; }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .btn {
+    position:relative; display:inline-flex; align-items:center; justify-content:center; gap:8px; height:40px;
+    padding:0 20px; border-radius:20px; font-size:14px; font-weight:500; letter-spacing:.1px; overflow:hidden;
+  }
+  .btn::before { content:""; position:absolute; inset:0; background:currentColor; opacity:0; transition:opacity .12s; }
+  .btn:hover::before { opacity:.08; }
+  .btn:active::before { opacity:.12; }
+  .btn svg { width:18px; height:18px; fill:currentColor; flex:none; }
+  .btn.tonal { background:var(--tonal); color:var(--on-tonal); }
+  .btn.text { color:var(--accent); padding:0 12px; }
+  .btn:disabled { opacity:.38; cursor:default; }
+  .btn:disabled::before { opacity:0; }
+
+  /* Customize: a small round glass button, bottom-right */
+  #customize {
+    position:fixed; right:20px; bottom:20px; width:38px; height:38px; border-radius:50%; display:grid; place-items:center;
+    color:var(--fg); transition: background-color .15s var(--ease), opacity .2s var(--ease), transform .2s var(--ease);
+  }
+  #customize:hover { background:var(--glass-hi); }
+  #customize svg { width:20px; height:20px; fill:currentColor; }
+  body.sheet-open #customize { opacity:0; transform:scale(.92); pointer-events:none; }
+
+  /* Customization side sheet */
+  #scrim { position:fixed; inset:0; background:#000; opacity:0; pointer-events:none; transition:opacity .25s var(--ease); }
+  body.sheet-open #scrim { opacity:.32; pointer-events:auto; }
+  #sheet {
+    position:fixed; top:12px; right:12px; bottom:12px; width:min(360px, calc(100vw - 24px)); box-sizing:border-box;
+    display:flex; flex-direction:column; border-radius:28px; background:var(--sheet); color:var(--fg);
+    box-shadow:var(--elev3); transform:translateX(calc(100% + 24px)); visibility:hidden;
+    transition: transform .35s var(--ease), visibility 0s linear .35s;
+   
+  }
+  body.sheet-open #sheet { transform:none; visibility:visible; transition: transform .4s var(--ease), visibility 0s; }
+  #sheet header { display:flex; align-items:center; justify-content:space-between; padding:20px 12px 8px 24px; }
+  #sheet h2 { margin:0; font-size:22px; font-weight:400; }
+  #sheet .content { overflow:auto; padding:4px 24px 24px; }
+  #sheet h3 { margin:20px 0 12px; font-size:14px; font-weight:500; color:var(--muted); letter-spacing:.1px; }
+  .icon-btn { position:relative; width:40px; height:40px; border-radius:20px; display:grid; place-items:center; overflow:hidden; }
+  .icon-btn::before { content:""; position:absolute; inset:0; background:currentColor; opacity:0; transition:opacity .12s; }
+  .icon-btn:hover::before { opacity:.08; }
+  .icon-btn svg { width:24px; height:24px; fill:currentColor; }
+
+  .swatches { display:grid; grid-template-columns:repeat(3, 1fr); gap:16px 8px; }
+  .swatch { display:flex; flex-direction:column; align-items:center; gap:8px; font-size:12px; font-weight:500; color:var(--muted); text-align:center; }
+  .swatch[hidden] { display:none; }
+  .chip {
+    position:relative; width:64px; height:64px; border-radius:20px; box-shadow:inset 0 0 0 1px rgba(127,127,127,.35);
+    display:grid; place-items:center; transition:border-radius .2s var(--ease), box-shadow .2s var(--ease);
+    background-size:cover; background-position:center;
+  }
+  .swatch:hover .chip { border-radius:24px; }
+  .swatch[aria-pressed="true"] { color:var(--fg); }
+  .swatch[aria-pressed="true"] .chip { border-radius:32px; box-shadow:0 0 0 3px var(--sheet), 0 0 0 5px var(--accent); }
+  .chip svg { width:24px; height:24px; fill:#fff; opacity:0; transform:scale(.6); transition:opacity .15s, transform .2s var(--ease);
+              filter:drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+  .swatch[aria-pressed="true"] .chip svg { opacity:1; transform:none; }
+  .sw-default { background:linear-gradient(135deg, #fef7ff 0 50%, #141218 50% 100%); }
+  .sw-oled_black { background:#000; }
+  .sw-tonal_gradient { background:radial-gradient(120% 120% at 0% 0%, var(--sw-a), transparent 70%), radial-gradient(120% 120% at 100% 100%, var(--sw-b), transparent 70%), var(--sw-base); }
+  .sw-midnight { background:radial-gradient(110% 90% at 85% 0%, #2c3580, transparent 65%), linear-gradient(180deg, #10174a, #060920); }
+  .sw-forest_slate { background:radial-gradient(110% 90% at 12% 0%, #24433b, transparent 65%), linear-gradient(180deg, #16221f, #0a0f0e); }
+  .sw-custom_image { background-size:cover; background-position:center; }
+
+  .stack { display:flex; flex-direction:column; align-items:flex-start; gap:12px; }
+  .slider-row { width:100%; display:flex; align-items:center; gap:12px; font-size:14px; }
+  .slider-row[aria-disabled="true"] { opacity:.38; }
+  .slider-row output { min-width:3.2em; text-align:right; color:var(--muted); font-variant-numeric:tabular-nums; }
+  input[type=range] { -webkit-appearance:none; appearance:none; flex:1; height:20px; background:transparent; margin:0; cursor:pointer; }
+  input[type=range]:disabled { cursor:default; }
+  input[type=range]::-webkit-slider-runnable-track {
+    height:6px; border-radius:3px;
+    background:linear-gradient(to right, var(--accent) 0 var(--fill, 40%), color-mix(in srgb, var(--accent) 24%, transparent) var(--fill, 40%) 100%);
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance:none; width:20px; height:20px; margin-top:-7px; border-radius:50%; background:var(--accent);
+    box-shadow:var(--elev1);
+  }
+  input[type=range]:focus-visible { outline:none; }
+  input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow:0 0 0 6px color-mix(in srgb, var(--accent) 24%, transparent); }
+  .note { margin:0; font-size:12px; color:var(--muted); }
+  .seg { display:flex; width:100%; }
+  .seg button {
+    flex:1; height:40px; border:1px solid var(--outline); font-size:14px; font-weight:500; color:var(--fg);
+    display:flex; align-items:center; justify-content:center; gap:6px;
+  }
+  .seg button:first-child { border-radius:20px 0 0 20px; }
+  .seg button:last-child { border-radius:0 20px 20px 0; margin-left:-1px; }
+  .seg button[aria-pressed="true"] { background:var(--tonal); color:var(--on-tonal); }
+  .switch-row { width:100%; display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:14px; cursor:pointer; }
+  input.switch {
+    -webkit-appearance:none; appearance:none; position:relative; flex:none; width:52px; height:32px; margin:0; border-radius:16px;
+    border:2px solid var(--outline); background:transparent; cursor:pointer; transition:background-color .15s var(--ease), border-color .15s var(--ease);
+  }
+  input.switch::after {
+    content:""; position:absolute; top:50%; left:6px; width:16px; height:16px; margin-top:-8px; border-radius:50%; background:var(--outline);
+    transition:left .15s var(--ease), width .15s var(--ease), height .15s var(--ease), margin-top .15s var(--ease), background-color .15s var(--ease);
+  }
+  input.switch:checked { background:var(--accent); border-color:var(--accent); }
+  input.switch:checked::after { left:22px; width:24px; height:24px; margin-top:-12px; background:var(--on-accent); }
+  input.switch:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+  #notice { position:fixed; left:50%; bottom:48px; transform:translateX(-50%); margin:0; padding:12px 20px; border-radius:12px; background:var(--fg); color:var(--bg); font-size:14px; z-index:20; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; } }
+</style></head>
+<body data-theme="default">
+<div id="wall"></div>
+<main>
+  <div class="col">
+    <header class="brand"><span class="logo" aria-hidden="true">__LOGO__</span><h1>Prism</h1></header>
+    <form id="f" role="search">
+      <label class="field glass" id="field">
+        <svg id="engine-fallback" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14"/></svg>
+        <img id="engine-icon" alt="" hidden>
+        <input id="q" type="search" placeholder="Search the web" autocomplete="off" spellcheck="false" aria-label="Search the web">
+      </label>
+    </form>
+    <div class="tiles" id="tiles"></div>
+  </div>
+</main>
+<p class="hint">Ctrl+L address bar &middot; Ctrl+F find &middot; Ctrl+H history &middot; Ctrl+, settings</p>
+
+<aside id="weather" class="glass" aria-label="Weather"></aside>
+<div id="tilemenu" class="glass" role="menu">
+  <button role="menuitem" id="m-edit">Edit</button>
+  <button role="menuitem" id="m-pin">Pin</button>
+  <button role="menuitem" id="m-remove">Remove</button>
+</div>
+
+<button id="customize" class="glass" aria-haspopup="dialog" aria-controls="sheet" aria-label="Customize New Tab" title="Customize New Tab">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75z"/></svg>
+</button>
+
+<div id="dscrim"></div>
+<form id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" inert>
+  <h2 id="dialog-title">Add shortcut</h2>
+  <label class="tf">Name<input id="d-title" type="text" maxlength="200" autocomplete="off" spellcheck="false"></label>
+  <label class="tf">URL<input id="d-url" type="text" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="example.com" required></label>
+  <div class="actions">
+    <button type="button" class="btn text" id="d-cancel">Cancel</button>
+    <button type="submit" class="btn tonal" id="d-save">Save</button>
+  </div>
+</form>
+
+<p id="notice" role="status" hidden></p>
+<div id="scrim"></div>
+<aside id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" inert>
+  <header>
+    <h2 id="sheet-title">Customize New Tab</h2>
+    <button class="icon-btn" id="close" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+    </button>
+  </header>
+  <div class="content">
+    <h3>Theme</h3>
+    <div class="swatches" id="swatches"></div>
+    <h3>Background image</h3>
+    <div class="stack">
+      <button class="btn tonal" id="choose">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14H5V5zm0-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2m-4.86 8.86-3 3.87L9 13.14 6 17h12z"/></svg>
+        Choose Background Image&hellip;
+      </button>
+      <label class="slider-row" id="dim-row">
+        <span>Dim</span>
+        <input type="range" id="dim" min="0" max="0.85" step="0.01" aria-label="Background dim">
+        <output id="dim-out" for="dim"></output>
+      </label>
+      <button class="btn text" id="reset">Reset Wallpaper</button>
+      <p class="note">PNG, JPEG or WebP. Prism keeps its own copy of the image.</p>
+    </div>
+    <h3>Shortcuts</h3>
+    <div class="seg" role="group" aria-label="Shortcut rows">
+      <button id="rows-1" data-rows="1">1 row</button>
+      <button id="rows-2" data-rows="2">2 rows</button>
+    </div>
+    <h3>Weather</h3>
+    <div class="stack">
+      <label class="switch-row"><span>Show weather widget</span><input type="checkbox" role="switch" class="switch" id="wx-on"></label>
+      <label class="tf" style="width:100%;margin:0">City<input class="city-in" id="wx-city" type="text" maxlength="80" autocomplete="off" spellcheck="false" placeholder="City"></label>
+      <p class="note">Weather data from Open-Meteo. Prism only contacts it while this is on, and caches the result for 30 minutes.</p>
+    </div>
+  </div>
+</aside>
+
+<script type="module" src="/newtab.js"></script></body></html>

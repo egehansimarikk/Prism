@@ -1,0 +1,4 @@
+[env]
+# The CEF runtime is downloaded here once (~1.5 GB unpacked) and shared by
+# every profile. Set CEF_PATH yourself to use another copy.
+CEF_PATH = { value = "target/cef", relative = true }

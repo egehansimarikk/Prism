@@ -1,143 +1,147 @@
-//! Prism entry point: CLI flags, display setup, and start-up of the UI-thread
-//! controller in [`app`].
+//! Prism: Chromium pages in a Slint window.
 
+mod adblock;
 mod app;
-mod browser;
+mod cef_engine;
 mod config;
+mod downloads;
+mod extensions;
+mod importer;
+mod media;
+mod palette;
+mod profiles;
+mod services;
+mod sites;
 mod storage;
 mod system;
+mod vault;
 
-use std::time::Duration;
+/// The compiled `ui/app.slint`.
+mod ui {
+    #![allow(clippy::all)]
+    slint::include_modules!();
+}
+
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use slint::ComponentHandle;
 
-use storage::db::Database;
-use system::deps;
-
-slint::include_modules!();
+use cef_engine::{Launch, Started};
+use profiles::Profiles;
 
 #[derive(Parser, Debug)]
-#[command(name = "prism", version, about = "A lightweight Material You web browser for Linux")]
-pub struct Cli {
-    /// URL or search terms to open in the first tab.
-    url: Option<String>,
-    /// Skip the GitHub release check at startup.
+#[command(name = "prism", version, about = "A Material You web browser for Linux, built on Chromium")]
+struct Cli {
+    /// Address or search terms to open.
+    url: Vec<String>,
+    /// Open this profile (its name or id) instead of the last used one.
     #[arg(long)]
-    no_update_check: bool,
-    /// Print the runtime dependency report and exit.
-    #[arg(long)]
-    check_deps: bool,
-    /// Disable WebKit GPU compositing for this session (overrides Settings).
+    profile: Option<String>,
+    /// Draw pages without the graphics card for this session.
     #[arg(long)]
     disable_gpu: bool,
-    /// Disable the built-in content filter for this session (overrides Settings).
-    #[arg(long)]
-    no_content_filter: bool,
-    /// Start in the light theme (overrides the saved preference).
-    #[arg(long, conflicts_with = "dark")]
-    light: bool,
-    /// Start in the dark theme (overrides the saved preference).
-    #[arg(long)]
-    dark: bool,
 }
 
-const TICK: Duration = Duration::from_millis(16);
-/// GTK/WebKit are serviced on their own, faster timer with a time budget, so
-/// WebKit's frame hand-offs are not quantised to the 16 ms housekeeping tick
-/// and a busy page cannot starve Slint's own frames.
-const GTK_PUMP: Duration = Duration::from_millis(4);
-const GTK_PUMP_BUDGET: Duration = Duration::from_millis(3);
-
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-
-    if cli.check_deps {
-        print!("{}", deps::render_report(&deps::scan()));
-        return Ok(());
+fn main() -> std::process::ExitCode {
+    // Chromium starts this program again for its own processes.
+    if let Some(code) = cef_engine::run_subprocess() {
+        return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
-
-    // Must run before any thread exists (tokio, GTK, winit): it edits the environment.
-    prepare_display_env()?;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("prism-io")
-        .enable_all()
-        .build()
-        .context("failed to start the tokio runtime")?;
-
-    gtk::init().context("failed to initialise GTK (is an X11/XWayland display available?)")?;
-    browser::x11_errors::install();
-    select_x11_backend()?;
-
-    let db_path = Database::default_path();
-    let db = Database::open(&db_path).with_context(|| format!("cannot open the profile database {}", db_path.display()))?;
-
-    let ui = AppWindow::new().context("failed to create the main window")?;
-    let popover = app::popover::create().context("failed to create the popover window")?;
-    app::wire(&ui, &popover);
-    let controller = app::App::new(&ui, popover, &cli, runtime.handle().clone(), db);
-    app::install(controller.clone());
-    controller.initialise(&ui, &cli);
-    drop(controller);
-
-    let pump = slint::Timer::default();
-    pump.start(slint::TimerMode::Repeated, GTK_PUMP, || app::pump_gtk(GTK_PUMP_BUDGET));
-    let tick = slint::Timer::default();
-    tick.start(slint::TimerMode::Repeated, TICK, || app::with_app(|app| app.tick()));
-
-    ui.run().context("event loop failed")?;
-
-    // Tear down on the UI thread: persist state, close containers and
-    // webviews before GTK goes away.
-    drop(tick);
-    drop(pump);
-    if let Some(app) = app::uninstall() {
-        app.shutdown();
+    match run(Cli::parse()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("prism: {err:#}");
+            std::process::ExitCode::FAILURE
+        }
     }
-    runtime.shutdown_timeout(Duration::from_secs(2));
-    Ok(())
 }
 
-/// wry attaches WebKitGTK as an X11 child window, so both Slint (pinned to
-/// winit's X11 backend in [`select_x11_backend`]) and GDK must talk to the same X server. On Wayland
-/// sessions that is XWayland; `GDK_BACKEND` is removed again for child processes.
-fn prepare_display_env() -> Result<()> {
-    let has_x = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
-    if !has_x {
-        anyhow::bail!(
-            "Prism needs an X11 display. On Wayland, enable XWayland (DISPLAY is unset); \
-             WebKitGTK child surfaces cannot be embedded into a native Wayland toplevel by wry."
-        );
+fn run(cli: Cli) -> Result<()> {
+    // Before any thread exists: it forks.
+    let sandbox = cef_engine::sandbox_available();
+    if !sandbox {
+        eprintln!("prism: this system does not allow unprivileged user namespaces; pages run without Chromium's sandbox");
     }
-    // SAFETY: called at the top of main before any other thread is spawned.
-    unsafe {
-        std::env::set_var("GDK_BACKEND", "x11");
-    }
-    Ok(())
-}
+    let profiles = Profiles::open(profiles::data_root());
+    let profile = match &cli.profile {
+        Some(wanted) => profiles
+            .list()
+            .into_iter()
+            .find(|p| p.id == *wanted || p.name.eq_ignore_ascii_case(wanted))
+            .with_context(|| format!("there is no profile named {wanted:?}"))?,
+        None => profiles.last_used(),
+    };
+    let url = Some(cli.url.join(" ")).filter(|u| !u.trim().is_empty());
 
-/// Pin Slint's winit backend to X11 so its window can parent the WebKitGTK surface.
-/// The renderer is still chosen automatically (femtovg, falling back to software)
-/// and `SLINT_BACKEND` can still override the renderer, e.g. `winit-software`.
-fn select_x11_backend() -> Result<()> {
-    use slint::winit_030::winit::event_loop::EventLoop;
-    use slint::winit_030::winit::platform::x11::EventLoopBuilderExtX11;
-
-    let mut event_loop = EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
-    event_loop.with_x11();
-    let renderer = std::env::var("SLINT_BACKEND")
-        .ok()
-        .and_then(|b| b.strip_prefix("winit-").map(str::to_string));
-    let mut selector = slint::BackendSelector::new().backend_name("winit".into());
-    if let Some(renderer) = renderer {
-        selector = selector.renderer_name(renderer);
-    }
-    selector
-        .with_winit_event_loop_builder(event_loop)
-        // Turns the floating popover window into an override-redirect dropdown.
-        .with_winit_window_attributes_hook(app::popover::window_attributes)
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("femtovg".into())
         .select()
-        .context("failed to initialise the Slint winit/X11 backend")
+        .context("cannot open a window (is a Wayland or X11 session running?)")?;
+
+    let services = services::init(profiles, &profile)?;
+    let _ = services.profiles.set_last_used(&profile.id);
+    let config = services.config();
+    let launch = Launch {
+        hardware: config.engine.hardware_acceleration && !cli.disable_gpu,
+        sandbox,
+        user_agent: config.engine.custom_user_agent.clone(),
+    };
+    let chromium = services.dir.join("chromium");
+    match cef_engine::start(&launch, &chromium)? {
+        Started::HandedOver => return Ok(()),
+        Started::Running => {}
+    }
+    services.sites.apply(&config);
+    // The first start offers to bring data over from another browser.
+    let first_run = services::db().setting("welcomed")?.is_none();
+    if first_run {
+        services::db().set_setting("welcomed", "1")?;
+    }
+    let url = url.or_else(|| first_run.then(|| "prism://welcome/".to_string()));
+    system::clipboard::start();
+    let result = run_window(services, url);
+    if services.config().privacy.clear_on_exit {
+        app::api::clear_cookies();
+        let _ = services::db().clear_history(0);
+    }
+    services.save_counters();
+    cef::shutdown();
+    if services.config().privacy.clear_on_exit {
+        clear_site_data(&chromium.join("Default"));
+    }
+    result
+}
+
+fn run_window(services: &'static services::Services, url: Option<String>) -> Result<()> {
+    let window = app::create(services, url)?;
+    services.runtime.spawn_blocking(|| {
+        services::get().extensions.start();
+        app::on_ui_thread(app::App::extensions_started);
+    });
+    services.start_maintenance();
+    services.runtime.spawn(async {
+        if let Err(err) = services::get().media.serve().await {
+            eprintln!("prism: media keys and the desktop's player controls are not available: {err}");
+        }
+    });
+    window.show()?;
+    slint::run_event_loop_until_quit()?;
+    Ok(())
+}
+
+/// What sites stored, except the storage of extensions. Chromium must not be running.
+fn clear_site_data(profile: &Path) {
+    for folder in ["Local Storage", "Session Storage", "Cache", "Code Cache", "File System", "shared_proto_db"] {
+        let _ = std::fs::remove_dir_all(profile.join(folder));
+    }
+    for folder in ["IndexedDB", "Service Worker"] {
+        for entry in std::fs::read_dir(profile.join(folder)).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with("chrome-extension_") && folder == "IndexedDB" {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
 }

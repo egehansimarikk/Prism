@@ -1,951 +1,754 @@
-//! The UI-thread controller: owns the configuration, database, web engine,
-//! hybrid router and download manager, and keeps the Slint window in step.
+//! The window's controller. Lives on the Slint thread; other threads reach it
+//! through [`on_ui_thread`].
 //!
-//! Threading model:
-//! * **UI thread** runs the Slint event loop. A 16 ms Slint timer advances
-//!   GTK's main loop, drains engine events and keeps the webview glued under
-//!   the chrome. [`App`] lives here, in a thread-local.
-//! * **tokio runtime** performs network I/O, scans, file dialogs and `pkexec`
-//!   subprocesses; results come back through [`post`].
-//!
-//! Webview visibility coordinator: WebKitGTK is a native X11 child window,
-//! which always stacks above anything Slint draws. Every tick the active
-//! webview is mapped only while `AppWindow.overlay-open` is false (the
-//! full-page Settings, Library and Extensions views), and remapped + repainted the moment
-//! they close. Floating popovers (Downloads, menu, Site Info, autocomplete)
-//! never unmap the page: they are drawn in a separate window stacked above
-//! it, see [`popover`].
+//! Rule for the `RefCell`s: borrow, copy out what is needed, release, and only
+//! then talk to the UI or to another part of the app.
 
-mod actions;
-mod container;
+mod address;
+pub mod api;
+mod bookmarks;
+mod capture;
+mod commands;
+mod engine_events;
 mod extensions;
-mod filters;
-mod library;
+mod input;
+pub mod internal;
+mod logins;
+mod menus;
 mod newtab;
-mod palette;
-pub mod popover;
-mod settings;
-mod wiring;
+mod omnibox;
+mod prompts;
+mod scripts;
+mod strip;
+mod tabs;
 
-use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
+use anyhow::Result;
+use slint::private_unstable_api::re_exports::MouseCursorInner;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use tokio::runtime::Handle;
-use webkit2gtk::PermissionRequestExt;
-use wry::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::browser::downloads::DownloadManager;
-use crate::browser::engine::{Engine, EngineEvent, EngineFlags, EngineOptions, Viewport, origin_of};
-use crate::browser::extensions::UserContent;
-use crate::browser::extensions::store::ExtensionStore;
-use crate::browser::hybrid_router::HybridRouter;
-use crate::config::{Config, StartupMode, ThemeMode};
-use crate::storage::db::{Database, DownloadState, format_relative};
-use crate::system::deps::DepReport;
-use crate::system::desktop;
-use crate::system::updater::{InstallKind, ReleaseInfo};
-use crate::{AppWindow, BookmarkRow, Cli, DownloadRow, DownloadsState, PopoverWindow, Suggestion, TabData, Theme};
+use crate::cef_engine::{View, ViewId, cdp, surface};
+use crate::config::{Config, ThemeMode};
+use crate::extensions::manager::TabInfo;
+use crate::services::{self, Services};
+use crate::storage::db::Database;
+use crate::ui::{AppWindow, Frame, Pane, Popover, Shell, TabRow, Theme};
 
-pub use wiring::wire;
+pub use engine_events::on_engine_event;
+pub use extensions::confirm_extension;
+use strip::{Strip, Tab, TabId};
 
-const CONFIG_SAVE_DELAY: Duration = Duration::from_millis(800);
+pub const NEW_TAB: &str = "prism://newtab/";
+const SESSION_KEY: &str = "session";
+const SPLIT_KEY: &str = "split_ratio";
+/// How long the first pages wait for extensions, so that they are covered by them.
+const EXTENSION_WAIT: Duration = Duration::from_secs(3);
 
 thread_local! {
-    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
 }
 
-pub fn install(app: Rc<App>) {
-    APP.with(|slot| *slot.borrow_mut() = Some(app));
+type Write = Box<dyn FnOnce(&Database) + Send>;
+
+/// A tab that was closed and can be brought back.
+struct Closed {
+    tab: strip::SavedTab,
+    index: usize,
 }
 
-pub fn uninstall() -> Option<Rc<App>> {
-    APP.with(|slot| slot.borrow_mut().take())
+/// What a toast's button does.
+type ToastAction = Box<dyn FnOnce(&App)>;
+
+pub struct App {
+    ui: AppWindow,
+    services: &'static Services,
+    strip: RefCell<Strip>,
+    rows: Rc<VecModel<TabRow>>,
+    panes: Rc<VecModel<Pane>>,
+    /// Frames of the two panes and of the extension pop-up.
+    frames: Rc<VecModel<Frame>>,
+    /// Logical sizes of the same three surfaces.
+    sizes: Cell<[(f32, f32); 3]>,
+    /// Views currently told that they are visible.
+    shown: RefCell<Vec<ViewId>>,
+    popup: RefCell<Option<View>>,
+    input: RefCell<input::Input>,
+    prompts: RefCell<prompts::Prompts>,
+    menu_target: RefCell<menus::Target>,
+    editing_group: Cell<strip::GroupId>,
+    closed: RefCell<Vec<Closed>>,
+    suggestions: RefCell<omnibox::Suggestions>,
+    logins: RefCell<HashMap<ViewId, logins::Offer>>,
+    to_save: RefCell<Option<logins::ToSave>>,
+    toast_action: RefCell<Option<ToastAction>>,
+    toast_number: Cell<u32>,
+    icons: RefCell<HashMap<String, Option<slint::Image>>>,
+    extension_icons: RefCell<HashMap<String, slint::Image>>,
+    system_dark: Cell<Option<bool>>,
+    update: RefCell<Option<String>>,
+    gl_ready: Cell<bool>,
+    extensions_ready: Cell<bool>,
+    ready: Cell<bool>,
+    session_pending: Cell<bool>,
+    quitting: Cell<bool>,
+    /// Addresses from the command line or another start, until pages can be opened.
+    waiting_urls: RefCell<Vec<String>>,
+    /// Small writes that must not make the window wait for the database.
+    writer: mpsc::Sender<Write>,
 }
 
-/// Run pending GTK/WebKit work for at most `budget`. Holds no `App` borrow:
-/// wry callbacks fire in here and only push onto the engine's event queue.
-pub fn pump_gtk(budget: Duration) {
-    let start = Instant::now();
-    while gtk::events_pending() && start.elapsed() < budget {
-        gtk::main_iteration_do(false);
-    }
+/// Run `f` with the app; does nothing outside the UI thread or before start-up.
+fn with_app<T>(f: impl FnOnce(&App) -> T) -> Option<T> {
+    let app = APP.with(|a| a.get().cloned())?;
+    Some(f(&app))
 }
 
-pub fn with_app(f: impl FnOnce(&Rc<App>)) {
-    let app = APP.with(|slot| slot.borrow().clone());
-    if let Some(app) = app {
-        f(&app);
-    }
-}
-
-/// Run `f` on the UI thread with the app and window. Safe to call from any thread.
-pub fn post(f: impl FnOnce(&Rc<App>, &AppWindow) + Send + 'static) {
+pub fn on_ui_thread(f: impl FnOnce(&App) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || {
-        with_app(|app| {
-            if let Some(ui) = app.ui.upgrade() {
-                f(app, &ui);
-            }
-        })
+        with_app(f);
     });
 }
 
-/// What the banner's action button does.
-#[derive(Debug, Clone)]
-enum BannerAction {
-    OpenInContainer { tab: i32, url: String },
-    AllowNotifications { origin: String },
-    TryHttps { tab: i32, url: String },
-    ShowDownloads,
-    OpenSystemSettings,
-    /// Let a userscript's `GM_xmlhttpRequest` reach `host`.
-    ApproveConnect { ext_id: i64, host: String },
-    ReloadTab { tab: i32 },
-    /// Close the container so it restarts with the new extension set.
-    RestartContainer,
+/// Run `f` once the current event is finished.
+fn later(delay: Duration, f: impl FnOnce(&App) + 'static) {
+    slint::Timer::single_shot(delay, move || {
+        with_app(f);
+    });
 }
 
-pub struct App {
-    pub ui: slint::Weak<AppWindow>,
-    /// Floating popovers, drawn above the page (see [`popover`]).
-    popover: PopoverWindow,
-    /// `popover-kind` the popover window currently shows (0 = hidden).
-    popover_shown: Cell<i32>,
-    popover_position: Cell<Option<slint::PhysicalPosition>>,
-    /// The main window lost keyboard focus (set from a winit event, handled in `tick`).
-    window_blurred: Cell<bool>,
-    rt: Handle,
-    config: RefCell<Config>,
-    /// When set, the config is saved once this instant passes (debounced).
-    config_save_at: Cell<Option<Instant>>,
-    db: Database,
-    engine: RefCell<Engine>,
-    router: RefCell<HybridRouter>,
-    flags: Rc<EngineFlags>,
-    downloads: RefCell<DownloadManager>,
-    tabs_model: Rc<VecModel<TabData>>,
-    suggestions: Rc<VecModel<Suggestion>>,
-    bookmarks_bar: Rc<VecModel<BookmarkRow>>,
-    downloads_model: Rc<VecModel<DownloadRow>>,
-    /// Tabs requested before the native window existed (or by `window.open`).
-    pending_tabs: RefCell<Vec<Option<String>>>,
-    engine_failed: Cell<bool>,
-    started: Instant,
-    ticks: Cell<u64>,
-    banner_until: Cell<Option<Instant>>,
-    banner_action: RefCell<Option<BannerAction>>,
-    overlay_was_open: Cell<bool>,
-    /// `--dark` / `--light` override the configured theme for this session.
-    theme_override: Option<bool>,
-    disable_gpu: bool,
-    no_content_filter: bool,
-    system_dark: Cell<Option<bool>>,
-    /// The New Tab background-image dialog is open.
-    wallpaper_dialog_open: Cell<bool>,
-    /// The last weather result (disk cache, then network) and a fetch in flight.
-    weather_cache: RefCell<Option<crate::system::weather::Cache>>,
-    weather_fetching: Cell<bool>,
-    /// New Tab tile icons: hosts being fetched, fetch permits, decoded icons.
-    favicon_inflight: RefCell<std::collections::HashSet<String>>,
-    favicon_permits: std::sync::Arc<tokio::sync::Semaphore>,
-    icon_memo: RefCell<std::collections::HashMap<String, String>>,
-    /// Origin shown in the Site Info popover.
-    site_origin: RefCell<String>,
-    session_dirty: Cell<bool>,
-    deps_report: RefCell<Option<DepReport>>,
-    first_scan: Cell<bool>,
-    install_kind: RefCell<Option<InstallKind>>,
-    release: RefCell<Option<ReleaseInfo>>,
-    /// Userscripts and user styles (see [`extensions`]).
-    ext: extensions::ExtensionsCtl,
-    /// Compiled filter lists (see [`filters`]).
-    filters: filters::FiltersCtl,
-    /// Unpacked extensions for the compatibility container (see [`container`]).
-    container: container::ContainerCtl,
+pub fn notify_error(message: String) {
+    eprintln!("prism: {message}");
+    on_ui_thread(move |app| app.error(&message));
+}
+
+/// Every open page.
+pub async fn tab_views() -> Vec<View> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    on_ui_thread(move |app| drop(tx.send(app.views())));
+    rx.await.unwrap_or_default()
+}
+
+/// Bring `model` to `new` and touch only the rows that differ.
+fn update_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
+    let count = new.len();
+    for (i, row) in new.into_iter().enumerate() {
+        match model.row_data(i) {
+            Some(old) if old == row => {}
+            Some(_) => model.set_row_data(i, row),
+            None => model.push(row),
+        }
+    }
+    while model.row_count() > count {
+        model.remove(model.row_count() - 1);
+    }
+}
+
+fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn initial(text: &str) -> SharedString {
+    text.trim_start_matches("www.").chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into()).into()
+}
+
+fn rgb(hex: &str) -> slint::Color {
+    crate::config::parse_hex_color(hex).map_or(slint::Color::from_rgb_u8(0x67, 0x50, 0xa4), |(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
+}
+
+/// Create the window. The engine must be running.
+pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWindow> {
+    let ui = AppWindow::new()?;
+    let (writer, jobs) = mpsc::channel::<Write>();
+    std::thread::Builder::new().name("prism-db".into()).spawn(move || {
+        for job in jobs {
+            job(&services::db());
+        }
+    })?;
+    let app = Rc::new(App {
+        ui: ui.clone_strong(),
+        services,
+        strip: RefCell::default(),
+        rows: Rc::default(),
+        panes: Rc::default(),
+        frames: Rc::new(VecModel::from(vec![Frame::default(); 3])),
+        sizes: Cell::new([(1280.0, 700.0); 3]),
+        shown: RefCell::default(),
+        popup: RefCell::default(),
+        input: RefCell::default(),
+        prompts: RefCell::default(),
+        menu_target: RefCell::default(),
+        editing_group: Cell::new(0),
+        closed: RefCell::default(),
+        suggestions: RefCell::default(),
+        logins: RefCell::default(),
+        to_save: RefCell::default(),
+        toast_action: RefCell::default(),
+        toast_number: Cell::new(0),
+        icons: RefCell::default(),
+        extension_icons: RefCell::default(),
+        system_dark: Cell::new(None),
+        update: RefCell::default(),
+        gl_ready: Cell::new(false),
+        extensions_ready: Cell::new(services.extensions.entries().iter().all(|e| !e.record.enabled)),
+        ready: Cell::new(false),
+        session_pending: Cell::new(false),
+        quitting: Cell::new(false),
+        waiting_urls: RefCell::new(url.into_iter().collect()),
+        writer,
+    });
+    APP.with(|a| drop(a.set(app.clone())));
+
+    let shell = app.shell();
+    shell.set_tabs(app.rows.clone().into());
+    shell.set_panes(app.panes.clone().into());
+    shell.set_frames(app.frames.clone().into());
+    if let Some(ratio) = services::db().setting(SPLIT_KEY).ok().flatten().and_then(|r| r.parse::<f32>().ok()) {
+        shell.set_split_ratio(ratio.clamp(0.2, 0.8));
+    }
+    shell.set_vertical_width(services.config().appearance.vertical_tabs_width as f32);
+    app.connect_ui();
+    app.apply_config(&services.config());
+    app.restore_session();
+    app.refresh_bookmarks();
+    app.refresh_downloads();
+    app.refresh_profile();
+    app.watch_system_theme();
+    app.check_for_updates();
+
+    if let Err(err) = ui.window().set_rendering_notifier(|state, _| match state {
+        slint::RenderingState::RenderingSetup => {
+            surface::init_shared_context();
+            later(Duration::ZERO, App::graphics_ready);
+        }
+        slint::RenderingState::RenderingTeardown => {}
+        _ => {}
+    }) {
+        eprintln!("prism: pages are drawn from memory: {err}");
+        surface::init_without_gl();
+        later(Duration::ZERO, App::graphics_ready);
+    }
+    Ok(ui)
 }
 
 impl App {
-    pub fn new(ui: &AppWindow, popover: PopoverWindow, cli: &Cli, rt: Handle, db: Database) -> Rc<Self> {
-        let config = Config::load();
-        let router = HybridRouter::new(&config.hybrid);
-        let flags = Rc::new(EngineFlags::default());
-        flags.adblock.set(config.privacy.adblock_enabled && !cli.no_content_filter);
-        flags.https_only.set(config.privacy.https_only);
-        flags.runtime_available.set(router.runtime().is_some());
-        flags.prompt_handoff.set(config.hybrid.prompt_before_handoff);
-        flags.intercept_user_content.set(config.extensions.install_from_web);
-
-        let theme_override = if cli.light {
-            Some(false)
-        } else if cli.dark {
-            Some(true)
-        } else {
-            None
-        };
-        let system_dark = if config.appearance.theme_mode == ThemeMode::System { desktop::prefers_dark() } else { None };
-
-        let downloads = DownloadManager::new(&db, config.downloads.download_dir.clone(), config.downloads.ask_where_to_save);
-        let options = engine_options(&config, cli.disable_gpu);
-        // Loaded before the first tab opens, so restored tabs get their scripts.
-        let user_content = UserContent::default();
-        let store = ExtensionStore::load(&db, ExtensionStore::default_dir());
-        let engine = Engine::new(
-            options,
-            newtab::newtab_look(&config),
-            router.rules(),
-            flags.clone(),
-            downloads.policy.clone(),
-            user_content.clone(),
-        );
-
-        let tabs_model = Rc::new(VecModel::<TabData>::default());
-        let suggestions = Rc::new(VecModel::<Suggestion>::default());
-        let bookmarks_bar = Rc::new(VecModel::<BookmarkRow>::default());
-        let downloads_model = Rc::new(VecModel::<DownloadRow>::default());
-        ui.set_tabs(ModelRc::from(tabs_model.clone()));
-        ui.set_suggestions(ModelRc::from(suggestions.clone()));
-        ui.set_bookmarks_bar(ModelRc::from(bookmarks_bar.clone()));
-        // Globals are per window: both windows show the same models.
-        ui.global::<DownloadsState>().set_items(ModelRc::from(downloads_model.clone()));
-        popover.global::<DownloadsState>().set_items(ModelRc::from(downloads_model.clone()));
-        popover.set_suggestions(ModelRc::from(suggestions.clone()));
-
-        let pending = startup_tabs(&config, cli.url.as_deref());
-
-        Rc::new(Self {
-            ui: ui.as_weak(),
-            popover,
-            popover_shown: Cell::new(0),
-            popover_position: Cell::new(None),
-            window_blurred: Cell::new(false),
-            rt,
-            config: RefCell::new(config),
-            config_save_at: Cell::new(None),
-            db,
-            engine: RefCell::new(engine),
-            router: RefCell::new(router),
-            flags,
-            downloads: RefCell::new(downloads),
-            tabs_model,
-            suggestions,
-            bookmarks_bar,
-            downloads_model,
-            pending_tabs: RefCell::new(pending),
-            engine_failed: Cell::new(false),
-            started: Instant::now(),
-            ticks: Cell::new(0),
-            banner_until: Cell::new(None),
-            banner_action: RefCell::new(None),
-            overlay_was_open: Cell::new(false),
-            theme_override,
-            disable_gpu: cli.disable_gpu,
-            no_content_filter: cli.no_content_filter,
-            system_dark: Cell::new(system_dark),
-            wallpaper_dialog_open: Cell::new(false),
-            weather_cache: RefCell::new(None),
-            weather_fetching: Cell::new(false),
-            favicon_inflight: RefCell::default(),
-            favicon_permits: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
-            icon_memo: RefCell::default(),
-            site_origin: RefCell::new(String::new()),
-            session_dirty: Cell::new(false),
-            deps_report: RefCell::new(None),
-            first_scan: Cell::new(true),
-            install_kind: RefCell::new(None),
-            release: RefCell::new(None),
-            ext: extensions::ExtensionsCtl::new(store, user_content),
-            filters: filters::FiltersCtl::new(ExtensionStore::default_dir().join("filters")),
-            container: container::ContainerCtl::default(),
-        })
+    fn shell(&self) -> Shell<'_> {
+        self.ui.global::<Shell>()
     }
 
-    pub fn initialise(self: &Rc<Self>, ui: &AppWindow, cli: &Cli) {
-        self.apply_appearance(ui);
-        // Before the first tab is created (on the first tick).
-        self.load_saved_wallpaper();
-        self.refresh_newtab_sites();
-        self.refresh_weather(false);
-        self.apply_chrome_prefs(ui);
-        self.populate_settings(ui);
-        self.rebuild_user_content();
-        self.refresh_extensions();
-        self.filters_init();
-        self.container_sync_dirs(false);
-        self.refresh_bookmarks_bar();
-        self.sync_downloads();
-        ui.set_container_available(self.flags.runtime_available.get());
-        self.start_dependency_scan();
-        if cli.no_update_check {
-            self.set_update_status("Automatic update check disabled (--no-update-check).");
-            self.detect_install_kind_only();
-        } else {
-            self.start_update_check();
+    fn graphics_ready(&self) {
+        self.gl_ready.set(true);
+        if !self.extensions_ready.get() {
+            later(EXTENSION_WAIT, |app| {
+                app.extensions_ready.set(true);
+                app.maybe_ready();
+            });
+        }
+        self.maybe_ready();
+    }
+
+    /// The installed extensions are running.
+    pub fn extensions_started(&self) {
+        self.extensions_ready.set(true);
+        self.extensions_changed();
+        self.maybe_ready();
+    }
+
+    fn maybe_ready(&self) {
+        if self.ready.get() || !self.gl_ready.get() || !self.extensions_ready.get() {
+            return;
+        }
+        self.ready.set(true);
+        for url in self.waiting_urls.take() {
+            self.open_typed(&url);
+        }
+        self.show_panes();
+        let start_page = self.strip.borrow().active_tab().is_some_and(|t| t.url.starts_with("prism://newtab"));
+        if start_page { self.ui.invoke_focus_omnibox() } else { self.ui.invoke_focus_page() }
+        self.start_sleep_timer();
+    }
+
+    /// Queue a small write to the database.
+    fn write(&self, job: impl FnOnce(&Database) + Send + 'static) {
+        let _ = self.writer.send(Box::new(job));
+    }
+
+    fn views(&self) -> Vec<View> {
+        self.strip.borrow().tabs.iter().filter_map(|t| t.view.clone()).collect()
+    }
+
+    fn active_view(&self) -> Option<View> {
+        self.strip.borrow().active_tab().and_then(|t| t.view.clone())
+    }
+
+    /// The view the keyboard belongs to.
+    fn keyboard_view(&self) -> Option<View> {
+        if self.shell().get_popover() == Popover::Extension
+            && let Some(popup) = self.popup.borrow().clone()
+        {
+            return Some(popup);
+        }
+        self.active_view()
+    }
+
+    // ---------------- Appearance ----------------
+
+    fn dark(&self, config: &Config) -> bool {
+        match config.appearance.theme_mode {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => self.system_dark.get().unwrap_or(true),
         }
     }
 
-    // ---------------- Configuration ----------------
+    fn apply_config(&self, config: &Config) {
+        let theme = self.ui.global::<Theme>();
+        let dark = self.dark(config);
+        theme.set_dark(dark);
+        let (light, night) = crate::palette::from_seed(&config.appearance.accent_hex);
+        theme.set_light_primary(light.primary);
+        theme.set_light_on_primary(light.on_primary);
+        theme.set_light_primary_container(light.primary_container);
+        theme.set_light_on_primary_container(light.on_primary_container);
+        theme.set_light_secondary_container(light.secondary_container);
+        theme.set_light_on_secondary_container(light.on_secondary_container);
+        theme.set_dark_primary(night.primary);
+        theme.set_dark_on_primary(night.on_primary);
+        theme.set_dark_primary_container(night.primary_container);
+        theme.set_dark_on_primary_container(night.on_primary_container);
+        theme.set_dark_secondary_container(night.secondary_container);
+        theme.set_dark_on_secondary_container(night.on_secondary_container);
+        cdp::set_dark(dark);
+        self.views().iter().for_each(cdp::refresh_color_scheme);
 
-    /// Change the configuration and schedule a (debounced, atomic) save.
-    fn update_config(&self, f: impl FnOnce(&mut Config)) {
-        f(&mut self.config.borrow_mut());
-        self.config_save_at.set(Some(Instant::now() + CONFIG_SAVE_DELAY));
+        let shell = self.shell();
+        shell.set_vertical(config.appearance.vertical_tabs);
+        shell.set_compact(config.appearance.compact_tabs);
+        shell.set_home_button(config.general.show_home_button);
+        shell.set_bookmarks_bar(config.general.show_bookmarks_bar);
     }
 
-    fn save_config_now(&self) {
-        self.config_save_at.set(None);
-        if let Err(err) = self.config.borrow().save() {
-            eprintln!("prism: could not save {}: {err:#}", Config::path().display());
-            self.banner(&format!("Could not save settings: {err:#}"), true, Some(8));
+    /// Called after the settings were saved.
+    pub fn config_changed(&self, old: &Config) {
+        let config = self.services.config();
+        self.apply_config(&config);
+        if old.appearance.default_zoom != config.appearance.default_zoom {
+            let ids: Vec<TabId> = self.strip.borrow().tabs.iter().map(|t| t.id).collect();
+            ids.into_iter().for_each(|id| self.apply_zoom(id));
         }
+        self.sync();
     }
 
-    fn is_dark(&self) -> bool {
-        resolve_dark(self.theme_override, self.config.borrow().appearance.theme_mode, self.system_dark.get())
-    }
-
-    fn current_engine_options(&self) -> EngineOptions {
-        engine_options(&self.config.borrow(), self.disable_gpu)
-    }
-
-    /// Theme mode + accent → Slint theme, std-widgets palette, GTK (so pages
-    /// see the right `prefers-color-scheme`).
-    fn apply_appearance(&self, ui: &AppWindow) {
-        let dark = self.is_dark();
-        let (light, dark_accent) = palette::from_seed(&self.config.borrow().appearance.accent_hex);
-        // Each window has its own `Theme` global.
-        for theme in [ui.global::<Theme>(), self.popover.global::<Theme>()] {
-            theme.set_dark(dark);
-            theme.set_light_primary(light.primary);
-            theme.set_light_on_primary(light.on_primary);
-            theme.set_light_primary_container(light.primary_container);
-            theme.set_light_on_primary_container(light.on_primary_container);
-            theme.set_light_secondary_container(light.secondary_container);
-            theme.set_light_on_secondary_container(light.on_secondary_container);
-            theme.set_dark_primary(dark_accent.primary);
-            theme.set_dark_on_primary(dark_accent.on_primary);
-            theme.set_dark_primary_container(dark_accent.primary_container);
-            theme.set_dark_on_primary_container(dark_accent.on_primary_container);
-            theme.set_dark_secondary_container(dark_accent.secondary_container);
-            theme.set_dark_on_secondary_container(dark_accent.on_secondary_container);
-        }
-        if let Some(settings) = gtk::Settings::default() {
-            use gtk::prelude::GtkSettingsExt;
-            settings.set_gtk_application_prefer_dark_theme(dark);
-        }
-        // The New Tab page uses the accent too.
-        self.push_newtab_look();
-    }
-
-    fn apply_chrome_prefs(&self, ui: &AppWindow) {
-        let config = self.config.borrow();
-        ui.set_show_home_button(config.general.show_home_button);
-        ui.set_show_bookmarks_bar(config.general.show_bookmarks_bar);
-        ui.set_compact(config.appearance.compact_tabs);
-    }
-
-    // ---------------- Frame tick ----------------
-
-    pub fn tick(self: &Rc<Self>) {
-        // 1. GTK/WebKit advance on their own timer (`pump_gtk`, see main.rs).
-        let Some(ui) = self.ui.upgrade() else { return };
-        let n = self.ticks.get() + 1;
-        self.ticks.set(n);
-
-        // 2. Create pending tabs once the X11 window exists.
-        self.open_pending_tabs(&ui);
-
-        // 3. Apply engine events.
-        let events = self.engine.borrow().drain_events();
-        if !events.is_empty() {
-            for event in events {
-                self.handle_engine_event(&ui, event);
+    fn watch_system_theme(&self) {
+        self.services.runtime.spawn(async {
+            let apply = |dark: Option<bool>| {
+                on_ui_thread(move |app| {
+                    if app.system_dark.replace(dark) != dark {
+                        app.apply_config(&app.services.config());
+                    }
+                });
+            };
+            apply(crate::system::desktop::prefers_dark().await);
+            if let Err(err) = crate::system::desktop::watch_scheme(apply).await {
+                eprintln!("prism: the desktop's colour scheme is not followed: {err}");
             }
-            self.sync_tabs(&ui);
-        }
+        });
+    }
 
-        // 4. Webview visibility coordinator: keep the active webview exactly
-        //    under the chrome, and unmapped while a full-page view is open.
-        let overlay = ui.get_overlay_open();
-        let window = ui.window();
-        let scale = window.scale_factor();
-        let size = window.size();
-        let chrome = (ui.get_chrome_height() * scale).round().max(0.0) as u32;
-        let viewport = Viewport { x: 0, y: chrome as i32, width: size.width, height: size.height.saturating_sub(chrome) };
-        let remapped = self.engine.borrow_mut().layout(viewport, overlay);
-        if remapped {
-            // Let WebKit paint the remapped view in this frame, not the next.
-            pump_gtk(Duration::from_millis(4));
-        }
-        if self.overlay_was_open.replace(overlay) && !overlay {
-            // The last overlay just closed: the view was remapped (and
-            // repainted by `layout`); hand it keyboard focus back unless the
-            // user is typing in the chrome.
-            if !ui.get_omnibox_focused() && !ui.get_show_find() {
-                self.engine.borrow().focus_page();
-            }
-        }
-
-        // 4b. Floating popovers: losing focus (Alt+Tab, another app clicked)
-        //     closes them; then show/move/hide the popover window. When one
-        //     closes inside Prism, the page gets keyboard focus back.
-        let blurred = self.window_blurred.take();
-        if blurred && ui.get_popover_kind() != 0 {
-            self.close_popovers(&ui);
-        }
-        if self.sync_popover(&ui) && !blurred && !overlay && !ui.get_omnibox_focused() && !ui.get_show_find() {
-            self.engine.borrow().focus_page();
-        }
-
-        // 5. Four times a second: download progress and speed.
-        if n % 15 == 0 && self.downloads.borrow_mut().poll(&self.db) {
-            self.sync_downloads();
-        }
-
-        // 6. Twice a second: reap container processes, expire the banner, save settings.
-        if n % 30 == 0 {
-            let ended = self.router.borrow_mut().poll();
-            if !ended.is_empty() {
-                self.sync_tabs(&ui);
-            }
-            if let Some(until) = self.banner_until.get() {
-                if Instant::now() >= until {
-                    self.clear_banner(&ui);
-                }
-            }
-            if self.config_save_at.get().is_some_and(|at| Instant::now() >= at) {
-                self.save_config_now();
-            }
-            self.extensions_tick();
-            self.filters_tick();
-        }
-
-        // 7. Every 5 s: follow the desktop's dark/light preference, persist the session.
-        if n % 300 == 0 {
-            if self.theme_override.is_none() && self.config.borrow().appearance.theme_mode == ThemeMode::System {
-                // Synchronous D-Bus (up to 2 × 500 ms): keep it off the UI thread.
-                self.rt.spawn(async move {
-                    let Ok(system) = tokio::task::spawn_blocking(desktop::prefers_dark).await else { return };
-                    post(move |app, ui| {
-                        if system.is_some() && system != app.system_dark.get() {
-                            app.system_dark.set(system);
-                            app.apply_appearance(ui);
-                        }
-                    });
+    fn check_for_updates(&self) {
+        self.services.runtime.spawn(async {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            if let Ok(Some(version)) = crate::system::updater::check().await {
+                on_ui_thread(move |app| {
+                    app.shell().set_update(version.as_str().into());
+                    *app.update.borrow_mut() = Some(version);
                 });
             }
-            if self.session_dirty.replace(false) {
-                self.save_session();
-            }
-        }
+        });
     }
 
-    fn open_pending_tabs(&self, ui: &AppWindow) {
-        if self.pending_tabs.borrow().is_empty() || self.engine_failed.get() {
-            return;
-        }
-        let handle = ui.window().window_handle();
-        match handle.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Xlib(_)) | Ok(RawWindowHandle::Xcb(_)) => {}
-            Ok(other) => {
-                self.engine_failed.set(true);
-                ui.set_engine_message(format!("Unsupported window system for embedding WebKitGTK: {other:?}").into());
-                return;
-            }
-            Err(_) => {
-                // Window not mapped yet; retry next tick, but not forever.
-                if self.started.elapsed() > Duration::from_secs(10) {
-                    self.engine_failed.set(true);
-                    ui.set_engine_message("The native window never became available.".into());
-                }
-                return;
-            }
-        }
-        if let Some(xid) = popover::x11_window_id(ui.window()) {
-            self.engine.borrow_mut().set_chrome_window(xid);
-        }
-        // winit's connection exists now: route X errors before WebKit creates GL surfaces.
-        if let Ok(RawDisplayHandle::Xlib(xlib)) = handle.display_handle().map(|d| d.as_raw()) {
-            if let Some(display) = xlib.display {
-                crate::browser::x11_errors::set_winit_display(display.as_ptr());
-            }
-        }
-        let requests: Vec<Option<String>> = self.pending_tabs.borrow_mut().drain(..).collect();
-        if requests.iter().any(Option::is_none) {
-            // A New Tab is about to open: show up-to-date tiles and weather.
-            self.refresh_newtab_sites();
-            self.refresh_weather(false);
-        }
-        for url in requests {
-            let result = self.engine.borrow_mut().open_tab(&handle, url.as_deref());
-            match result {
-                Ok(id) => {
-                    if let Some(url) = &url {
-                        self.apply_site_permissions(id, url);
-                    }
-                }
-                Err(err) => {
-                    self.engine_failed.set(true);
-                    ui.set_engine_message(format!("WebKitGTK failed to start: {err:#}").into());
-                    self.banner(&format!("Web engine error: {err:#}"), true, None);
-                    break;
-                }
-            }
-            ui.set_engine_message("Loading…".into());
-        }
-        self.session_dirty.set(true);
-        self.sync_tabs(ui);
+    pub fn refresh_profile(&self) {
+        let profile = self.services.profile();
+        self.shell().set_profile(menus::profile_row(&profile, true));
+        let title = self.window_title();
+        self.ui.set_window_title(title);
     }
 
-    fn handle_engine_event(&self, ui: &AppWindow, event: EngineEvent) {
-        match event {
-            EngineEvent::TitleChanged { tab, title } => {
-                let url = {
-                    let mut engine = self.engine.borrow_mut();
-                    let Some(t) = engine.tab_mut(tab) else { return };
-                    t.title = title.clone();
-                    t.url.clone()
-                };
-                if is_web(&url) && !title.trim().is_empty() {
-                    let _ = self.db.update_title(&url, title.trim());
-                }
-            }
-            EngineEvent::LoadStarted { tab, url } | EngineEvent::LoadFinished { tab, url }
-                if url.starts_with("about:") && self.engine.borrow().tab(tab).is_some_and(|t| t.url.is_empty()) =>
-            {
-                // Start page: keep the omnibox empty.
-                if let Some(t) = self.engine.borrow_mut().tab_mut(tab) {
-                    t.loading = false;
-                }
-            }
-            EngineEvent::LoadStarted { tab, url } => {
-                if let Some(t) = self.engine.borrow_mut().tab_mut(tab) {
-                    t.loading = true;
-                    t.url = url.clone();
-                }
-                // Before the page's subresources: blocking follows the site's pause state.
-                let paused = self.flags.filters_paused_for(&url);
-                self.engine.borrow_mut().set_filters_paused(tab, paused);
-                self.menus_page_changed(tab);
-                self.apply_site_permissions(tab, &url);
-                if self.engine.borrow().active_id() == Some(tab) {
-                    ui.set_find_current(0);
-                    ui.set_find_total(0);
-                    ui.set_show_site_info(false);
-                }
-            }
-            EngineEvent::LoadFinished { tab, url } => {
-                let title = {
-                    let mut engine = self.engine.borrow_mut();
-                    let Some(t) = engine.tab_mut(tab) else { return };
-                    t.loading = false;
-                    t.url = url.clone();
-                    t.title.clone()
-                };
-                if is_web(&url) {
-                    if let Err(err) = self.db.record_visit(&url, title.trim()) {
-                        eprintln!("prism: could not record history: {err:#}");
-                    }
-                }
-                self.session_dirty.set(true);
-            }
-            EngineEvent::Handoff { tab, url, reason } => self.hand_off(ui, tab, &url, reason),
-            EngineEvent::HandoffSuggested { tab, url, rule } => {
-                if !self.router.borrow().is_active(tab) {
-                    self.banner_with_action(
-                        &format!("{rule} may need DRM or WebHID, which WebKitGTK lacks."),
-                        "Open in container",
-                        BannerAction::OpenInContainer { tab, url },
-                        Some(20),
-                    );
-                }
-            }
-            EngineEvent::HandoffUnavailable { rule } => self.banner_with_action(
-                &format!("{rule} needs a Chromium-based browser for DRM/WebHID, and none is installed."),
-                "Set up",
-                BannerAction::OpenSystemSettings,
-                Some(15),
-            ),
-            EngineEvent::InsecureBlocked { tab, url } => self.insecure_blocked(tab, &url),
-            EngineEvent::Blocked { url } => {
-                if cfg!(debug_assertions) {
-                    eprintln!("prism: content filter blocked {url}");
-                }
-            }
-            EngineEvent::OpenInNewTab { url } => self.pending_tabs.borrow_mut().push(Some(url)),
-            EngineEvent::Shortcut { action } => {
-                // The key was pressed inside the page: take focus back first
-                // so the omnibox / find bar can receive the following keys.
-                if action == "escape" {
-                    if ui.get_popover_kind() != 0 {
-                        self.close_popovers(ui);
-                    } else if ui.get_show_find() {
-                        self.close_find(ui);
-                    }
-                    return;
-                }
-                self.engine.borrow().focus_chrome();
-                self.shortcut(ui, &action);
-            }
-            EngineEvent::FindResult { tab, current, total } => {
-                if self.engine.borrow().active_id() == Some(tab) {
-                    ui.set_find_current(current);
-                    ui.set_find_total(total);
-                }
-            }
-            // A click in the page is a click outside any open popover, and
-            // moves focus out of the omnibox.
-            EngineEvent::PagePointerDown => {
-                if ui.get_popover_kind() != 0 {
-                    self.close_popovers(ui);
-                }
-                self.clear_omnibox_focus(ui);
-            }
-            EngineEvent::NewTab { tab, action } => self.newtab_action(tab, action),
-            EngineEvent::WebkitDownload(download) => self.downloads.borrow_mut().webkit_started(download),
-            EngineEvent::DownloadStarted { url, path } => {
-                self.downloads.borrow_mut().started(&self.db, &url, &path);
-                self.sync_downloads();
-            }
-            EngineEvent::DownloadAsk { url, filename } => self.ask_where_to_save(url, filename),
-            EngineEvent::DownloadFinished { url, path, success } => {
-                let finished = self.downloads.borrow_mut().completed(&self.db, &url, path.as_deref(), success);
-                if let Some(name) = finished {
-                    self.banner_with_action(&format!("Downloaded {name}"), "Show", BannerAction::ShowDownloads, Some(6));
-                }
-                self.sync_downloads();
-            }
-            EngineEvent::Extension { tab, ext_id, body, reply } => self.gm_message(tab, ext_id, body, reply),
-            EngineEvent::InstallRequest { url } => self.extensions_install_request(url),
-            EngineEvent::NotificationRequest { tab, origin, request } => {
-                let allowed = self.db.permissions(&origin).map(|p| p.notifications).unwrap_or(false);
-                if allowed {
-                    request.allow();
-                } else {
-                    request.deny();
-                    // Only interrupt for the page the user is looking at.
-                    if self.engine.borrow().active_id() != Some(tab) {
-                        return;
-                    }
-                    let host = url::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or(origin.clone());
-                    self.banner_with_action(
-                        &format!("Notifications from {host} were blocked."),
-                        "Allow",
-                        BannerAction::AllowNotifications { origin },
-                        Some(12),
-                    );
-                }
-            }
-        }
+    fn window_title(&self) -> SharedString {
+        let page = self.strip.borrow().active_tab().map(Tab::label).unwrap_or_default();
+        let profiles = self.services.profiles.list().len();
+        if profiles > 1 { format!("{page} — {} — Prism", self.services.profile().name) } else { format!("{page} — Prism") }.into()
     }
 
-    /// Per-site autoplay preference, applied before the page starts playing.
-    fn apply_site_permissions(&self, tab: i32, url: &str) {
-        if !is_web(url) {
-            return;
-        }
-        let perms = self.db.permissions(&origin_of(url)).unwrap_or_default();
-        self.engine.borrow().set_autoplay(tab, perms.autoplay);
+    pub fn raise(&self) {
+        use slint::winit_030::WinitWindowAccessor;
+        self.ui.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+            w.request_user_attention(Some(slint::winit_030::winit::window::UserAttentionType::Informational));
+        });
     }
 
-    /// Rebuild the tab model and the toolbar state from the engine + router.
-    fn sync_tabs(&self, ui: &AppWindow) {
-        let engine = self.engine.borrow();
-        let router = self.router.borrow();
-        let active = engine.active_id();
-        let rows: Vec<TabData> = engine
-            .tabs()
-            .iter()
-            .map(|t| TabData {
-                id: t.id,
-                title: display_title(&t.title, &t.url).into(),
-                initial: tab_initial(&t.title, &t.url).into(),
-                url: t.url.clone().into(),
-                loading: t.loading,
-                container: router.is_active(t.id),
-                active: Some(t.id) == active,
-            })
-            .collect();
-        let changed = self.tabs_model.row_count() != rows.len()
-            || rows.iter().enumerate().any(|(i, r)| self.tabs_model.row_data(i).as_ref() != Some(r));
-        if changed {
-            self.tabs_model.set_vec(rows);
-        }
+    // ---------------- Messages ----------------
 
-        let Some(tab) = engine.active_tab() else {
-            ui.set_page_is_web(false);
-            return;
-        };
-        let url = tab.url.clone();
-        // Never overwrite what the user is typing.
-        if !ui.get_omnibox_focused() {
-            let shown_url = if url.starts_with("about:") { String::new() } else { url.clone() };
-            if ui.get_url_text().as_str() != shown_url {
-                ui.set_url_text(shown_url.into());
+    pub fn toast(&self, message: &str) {
+        self.show_toast(message, "", false, None);
+    }
+
+    pub fn error(&self, message: &str) {
+        self.show_toast(message, "", true, None);
+    }
+
+    fn toast_with(&self, message: &str, label: &str, action: impl FnOnce(&App) + 'static) {
+        self.show_toast(message, label, false, Some(Box::new(action)));
+    }
+
+    fn show_toast(&self, message: &str, label: &str, error: bool, action: Option<ToastAction>) {
+        let shell = self.shell();
+        shell.set_toast(message.into());
+        shell.set_toast_action(label.into());
+        shell.set_toast_error(error);
+        *self.toast_action.borrow_mut() = action;
+        let number = self.toast_number.get().wrapping_add(1);
+        self.toast_number.set(number);
+        later(Duration::from_secs(if error { 9 } else { 6 }), move |app| {
+            if app.toast_number.get() == number {
+                app.close_toast();
             }
-        }
-        let web = is_web(&url);
-        ui.set_page_secure(url.starts_with("https://"));
-        ui.set_page_is_web(web);
-        ui.set_page_loading(tab.loading);
-        ui.set_can_go_back(engine.can_go_back());
-        ui.set_can_go_forward(engine.can_go_forward());
-        ui.set_container_active(router.is_active(tab.id));
-        ui.set_container_available(self.flags.runtime_available.get());
-        ui.set_zoom_percent((tab.zoom * 100.0).round() as i32);
-        ui.set_bookmarked(web && self.db.is_bookmarked(&url).unwrap_or(false));
-        let title = format!("{} — Prism", display_title(&tab.title, &tab.url));
-        if ui.get_window_title().as_str() != title {
-            ui.set_window_title(title.into());
-        }
+        });
     }
 
-    fn sync_downloads(&self) {
-        let downloads = self.downloads.borrow();
-        let rows: Vec<DownloadRow> = downloads
-            .items()
-            .iter()
-            .map(|item| DownloadRow {
-                id: item.record.id as i32,
-                filename: item.record.filename.clone().into(),
-                detail: item.detail().into(),
-                source: item.source().into(),
-                when: format_relative(item.record.started_at).into(),
-                progress: item.progress(),
-                state: match item.record.state {
-                    DownloadState::InProgress => 0,
-                    DownloadState::Completed => 1,
-                    DownloadState::Failed => 2,
-                    DownloadState::Canceled => 3,
-                },
-            })
-            .collect();
-        let changed = self.downloads_model.row_count() != rows.len()
-            || rows.iter().enumerate().any(|(i, r)| self.downloads_model.row_data(i).as_ref() != Some(r));
-        if changed {
-            self.downloads_model.set_vec(rows);
+    fn close_toast(&self) {
+        self.shell().set_toast("".into());
+        self.toast_action.borrow_mut().take();
+    }
+
+    // ---------------- Popovers ----------------
+
+    fn open_popover(&self, popover: Popover) {
+        if self.shell().get_popover() == Popover::Extension && popover != Popover::Extension {
+            self.close_extension_popup();
         }
-        if let Some(ui) = self.ui.upgrade() {
-            for state in [ui.global::<DownloadsState>(), self.popover.global::<DownloadsState>()] {
-                state.set_active_count(downloads.active_count() as i32);
-                state.set_overall_progress(downloads.overall_progress());
-            }
+        self.shell().set_popover(popover);
+    }
+
+    /// Open it, or close it if it is the open one.
+    fn toggle_popover(&self, popover: Popover) -> bool {
+        if self.shell().get_popover() == popover {
+            self.close_popover();
+            return false;
         }
+        self.open_popover(popover);
+        true
     }
 
-    fn refresh_bookmarks_bar(&self) {
-        let rows: Vec<BookmarkRow> = self
-            .db
-            .bookmarks_in_folder(crate::storage::db::BOOKMARKS_BAR)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|b| BookmarkRow { id: b.id as i32, title: b.title.into(), url: b.url.into(), folder: b.folder.into() })
-            .collect();
-        self.bookmarks_bar.set_vec(rows);
-    }
-
-    // ---------------- Banner ----------------
-
-    fn banner(&self, text: &str, error: bool, seconds: Option<u64>) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        ui.set_banner_text(text.into());
-        ui.set_banner_is_error(error);
-        ui.set_banner_action(SharedString::new());
-        *self.banner_action.borrow_mut() = None;
-        self.banner_until.set(seconds.map(|s| Instant::now() + Duration::from_secs(s)));
-    }
-
-    fn banner_with_action(&self, text: &str, label: &str, action: BannerAction, seconds: Option<u64>) {
-        self.banner(text, false, seconds);
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_banner_action(label.into());
-        }
-        *self.banner_action.borrow_mut() = Some(action);
-    }
-
-    fn clear_banner(&self, ui: &AppWindow) {
-        self.banner_until.set(None);
-        *self.banner_action.borrow_mut() = None;
-        ui.set_banner_text(SharedString::new());
-        ui.set_banner_action(SharedString::new());
+    fn close_popover(&self) {
+        self.close_extension_popup();
+        self.shell().set_popover(Popover::None);
     }
 
     // ---------------- Session ----------------
 
-    fn session_urls(&self) -> Vec<String> {
-        self.engine.borrow().tabs().iter().map(|t| t.url.clone()).filter(|u| is_web(u)).collect()
+    fn restore_session(&self) {
+        use crate::config::StartupMode;
+        let config = self.services.config();
+        let saved = services::db().setting(SESSION_KEY).ok().flatten();
+        let session = saved.and_then(|s| serde_json::from_str::<strip::Session>(&s).ok()).unwrap_or_default();
+        let session = match config.general.startup_mode {
+            StartupMode::Restore => session,
+            // Pinned tabs are there in every mode.
+            _ => strip::Session { tabs: session.tabs.into_iter().filter(|t| t.pinned).collect(), ..Default::default() },
+        };
+        let active = self.strip.borrow_mut().restore(session);
+        let mut active = active.filter(|_| config.general.startup_mode == StartupMode::Restore);
+        if active.is_none() && self.waiting_urls.borrow().is_empty() {
+            let home = match config.general.startup_mode {
+                StartupMode::Custom if !config.general.homepage_url.is_empty() => self.home_url(),
+                _ => NEW_TAB.to_string(),
+            };
+            active = Some(self.strip.borrow_mut().insert(Tab::new(&home)));
+        }
+        if let Some(active) = active {
+            self.strip.borrow_mut().active = active;
+        }
+        let urls: Vec<(TabId, String)> = self.strip.borrow().tabs.iter().map(|t| (t.id, t.url.clone())).collect();
+        for (id, url) in urls {
+            let icon = self.icon_of(&url);
+            if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
+                tab.icon = icon;
+            }
+        }
+        self.sync();
+    }
+
+    fn home_url(&self) -> String {
+        let config = self.services.config();
+        address::resolve(&config.general.homepage_url, &config.general.search_engine_url).unwrap_or_else(|| NEW_TAB.into())
+    }
+
+    /// Save the open tabs a little later; many changes make one write.
+    fn session_changed(&self) {
+        if !self.session_pending.replace(true) {
+            later(Duration::from_secs(1), |app| {
+                app.session_pending.set(false);
+                app.save_session();
+            });
+        }
     }
 
     fn save_session(&self) {
-        let path = session_path();
-        let urls = self.session_urls();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("json.tmp");
-        let written = serde_json::to_vec(&urls)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(&tmp, bytes))
-            .and_then(|()| std::fs::rename(&tmp, &path));
-        if let Err(err) = written {
-            eprintln!("prism: could not save the session: {err}");
+        if let Ok(json) = serde_json::to_string(&self.strip.borrow().save()) {
+            self.write(move |db| {
+                if let Err(err) = db.set_setting(SESSION_KEY, &json) {
+                    eprintln!("prism: the open tabs were not saved: {err:#}");
+                }
+            });
         }
     }
 
-    /// Called once the event loop has ended, still on the UI thread.
-    pub fn shutdown(&self) {
-        let _ = self.popover.hide();
+    /// Close the window: save, let every page go, then leave the event loop.
+    fn quit(&self) {
+        if self.quitting.replace(true) {
+            return;
+        }
         self.save_session();
-        if self.config_save_at.get().is_some() {
-            self.save_config_now();
-        }
-        self.downloads.borrow_mut().cancel_all(&self.db);
-        self.router.borrow_mut().close_all();
-        if self.config.borrow().privacy.clear_on_exit {
-            self.clear_on_exit();
-        }
+        let ratio = self.shell().get_split_ratio();
+        self.write(move |db| drop(db.set_setting(SPLIT_KEY, &ratio.to_string())));
+        let _ = self.ui.hide();
+        self.close_extension_popup();
+        self.views().iter().for_each(View::close);
+        self.services.extensions.stop();
+        self.leave_when_closed(0);
     }
 
-    /// "Clear on exit": history, the download list and all website data. The
-    /// WebKit part is asynchronous, so GTK is pumped (up to 5 s) until it ends.
-    fn clear_on_exit(&self) {
-        let _ = self.db.clear_history(0);
-        let _ = self.db.clear_downloads(0);
-        let _ = std::fs::remove_file(session_path());
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = done.clone();
-        self.engine.borrow().clear_all_site_data(0, move |result| {
-            if let Err(err) = result {
-                eprintln!("prism: clearing website data failed: {err}");
-            }
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    fn leave_when_closed(&self, waited: u32) {
+        let open = self.views().iter().any(|v| v.browser().is_some());
+        if open && waited < 60 {
+            later(Duration::from_millis(50), move |app| app.leave_when_closed(waited + 1));
+            return;
+        }
+        // Everything queued before this is written before it runs.
+        let (tx, rx) = mpsc::channel();
+        self.write(move |_| {
+            let _ = tx.send(());
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
-            gtk::main_iteration_do(false);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        let _ = slint::quit_event_loop();
     }
-}
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+    // ---------------- UI state ----------------
 
-fn resolve_dark(override_: Option<bool>, mode: ThemeMode, system: Option<bool>) -> bool {
-    override_.unwrap_or(match mode {
-        ThemeMode::Dark => true,
-        ThemeMode::Light => false,
-        ThemeMode::System => system.unwrap_or(true),
-    })
-}
-
-fn engine_options(config: &Config, disable_gpu: bool) -> EngineOptions {
-    EngineOptions {
-        hardware_acceleration: config.engine.hardware_acceleration && !disable_gpu,
-        user_agent: config.engine.custom_user_agent.clone(),
-        do_not_track: config.privacy.do_not_track,
-        default_zoom: config.appearance.default_zoom,
-        search_template: config.general.search_engine_url.clone(),
-        data_dir: data_dir().join("webdata"),
+    /// Bring the whole window in line with the state.
+    fn sync(&self) {
+        self.sync_tabs();
+        self.sync_page();
+        self.session_changed();
     }
-}
 
-fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("prism")
-}
+    fn sync_tabs(&self) {
+        let strip = self.strip.borrow();
+        let filter = if self.shell().get_vertical() { self.shell().get_tab_filter() } else { SharedString::new() };
+        let shown = strip.panes();
+        let color = |group: Option<i32>| {
+            let index = group.and_then(|g| strip.group(g)).map_or(0, |g| g.color);
+            let (r, g, b) = strip::GROUP_COLORS[index % strip::GROUP_COLORS.len()];
+            slint::Color::from_rgb_u8(r, g, b)
+        };
+        let rows = strip
+            .rows(&filter)
+            .into_iter()
+            .filter_map(|row| match row {
+                strip::Row::Group(id) => {
+                    let group = strip.group(id)?;
+                    Some(TabRow {
+                        kind: 1,
+                        id,
+                        title: group.title.as_str().into(),
+                        group_color: color(Some(id)),
+                        collapsed: group.collapsed,
+                        count: strip.tabs.iter().filter(|t| t.group == Some(id)).count() as i32,
+                        ..Default::default()
+                    })
+                }
+                strip::Row::Tab(id) => {
+                    let tab = strip.get(id)?;
+                    let label = tab.label();
+                    let host = services::host_of(&tab.url);
+                    Some(TabRow {
+                        kind: 0,
+                        id,
+                        initial: initial(if host.is_empty() { &label } else { &host }),
+                        title: label.into(),
+                        icon: tab.icon.clone().unwrap_or_default(),
+                        has_icon: tab.icon.is_some(),
+                        active: id == strip.active,
+                        shown: shown.contains(&id),
+                        loading: tab.loading,
+                        pinned: tab.pinned,
+                        muted: tab.muted,
+                        audible: tab.view.as_ref().is_some_and(|v| self.services.media.is_audible(v.id)),
+                        sleeping: tab.view.is_none() && id != strip.active,
+                        grouped: tab.group.is_some(),
+                        group_color: color(tab.group),
+                        ..Default::default()
+                    })
+                }
+            })
+            .collect();
+        let infos = strip
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                let view = t.view.as_ref()?;
+                Some(TabInfo {
+                    view: view.id,
+                    url: t.url.clone(),
+                    title: t.label(),
+                    active: t.id == strip.active,
+                    pinned: t.pinned,
+                    muted: t.muted,
+                    audible: self.services.media.is_audible(view.id),
+                    loading: t.loading,
+                    sleeping: false,
+                })
+            })
+            .collect();
+        drop(strip);
+        update_model(&self.rows, rows);
+        self.services.extensions.set_tabs(infos);
+    }
 
-fn session_path() -> PathBuf {
-    data_dir().join("session.json")
-}
-
-fn load_session() -> Vec<String> {
-    std::fs::read(session_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|u| is_web(u))
-        .collect()
-}
-
-/// Tabs to open at startup, per the configured startup mode. A URL from the
-/// command line replaces the New Tab/Homepage tab and is added after restored tabs.
-fn startup_tabs(config: &Config, cli_url: Option<&str>) -> Vec<Option<String>> {
-    let cli_url = cli_url.map(str::to_string);
-    match config.general.startup_mode {
-        StartupMode::Restore => {
-            let mut tabs: Vec<Option<String>> = load_session().into_iter().map(Some).collect();
-            if let Some(url) = cli_url {
-                tabs.push(Some(url));
+    /// The panes and everything in the toolbar that belongs to the page.
+    fn sync_page(&self) {
+        let strip = self.strip.borrow();
+        let ids = strip.panes();
+        let panes: Vec<Pane> = ids
+            .iter()
+            .filter_map(|id| strip.get(*id))
+            .map(|t| Pane {
+                tab: t.id,
+                url: address::display(&t.url).into(),
+                loading: t.loading,
+                can_back: t.back,
+                can_forward: t.forward,
+                crashed: t.crashed,
+                cursor: MouseCursorInner::BuiltIn(t.cursor),
+            })
+            .collect();
+        let focused = ids.iter().position(|id| *id == strip.active).unwrap_or(0) as i32;
+        let shell = self.shell();
+        if let Some(tab) = strip.active_tab() {
+            let url = tab.url.as_str();
+            let web = url.starts_with("http://") || url.starts_with("https://");
+            let certificate_ok = tab.certificate.as_ref().is_none_or(|c| c.valid);
+            let blocked = tab.view.as_ref().map_or(0, |v| v.blocked.load(std::sync::atomic::Ordering::Relaxed));
+            let zoom = self.services.sites.zoom(url, self.services.config().appearance.default_zoom);
+            if !self.ui.get_omnibox_focused() {
+                shell.set_url(address::display(url).into());
             }
-            if tabs.is_empty() {
-                tabs.push(None);
-            }
-            tabs
+            shell.set_web(web);
+            shell.set_secure(url.starts_with("https://") && certificate_ok);
+            shell.set_insecure(url.starts_with("http://") || !certificate_ok);
+            shell.set_can_back(tab.back);
+            shell.set_can_forward(tab.forward);
+            shell.set_loading(tab.loading);
+            shell.set_progress(tab.progress);
+            shell.set_zoom((zoom * 100.0).round() as i32);
+            shell.set_shield(self.services.sites.shield_on(url));
+            shell.set_blocked(blocked as i32);
+            shell.set_popup_blocked(tab.blocked_popup.is_some());
+            shell.set_reader(tab.readable || url.starts_with("prism://reader/"));
+            shell.set_fullscreen(tab.fullscreen || self.input.borrow().fullscreen);
+            shell.set_status(tab.status.as_str().into());
+            shell.set_has_logins(tab.view.as_ref().is_some_and(|v| self.logins.borrow().contains_key(&v.id)));
         }
-        StartupMode::Custom if cli_url.is_none() => {
-            let home = config.general.homepage_url.trim();
-            vec![(!home.is_empty()).then(|| home.to_string())]
+        drop(strip);
+        update_model(&self.panes, panes);
+        shell.set_focused_pane(focused);
+        let title = self.window_title();
+        if self.ui.get_window_title() != title {
+            self.ui.set_window_title(title);
         }
-        _ => vec![cli_url],
-    }
-}
-
-fn is_web(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
-}
-
-fn display_title(title: &str, url: &str) -> String {
-    if !title.trim().is_empty() {
-        return title.trim().to_string();
-    }
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
-        .unwrap_or_else(|| "New Tab".into())
-}
-
-fn tab_initial(title: &str, url: &str) -> String {
-    display_title(title, url)
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "P".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn theme_resolution_prefers_override_then_mode_then_system() {
-        assert!(resolve_dark(Some(true), ThemeMode::Light, Some(false)));
-        assert!(!resolve_dark(None, ThemeMode::Light, Some(true)));
-        assert!(resolve_dark(None, ThemeMode::Dark, Some(false)));
-        assert!(!resolve_dark(None, ThemeMode::System, Some(false)));
-        assert!(resolve_dark(None, ThemeMode::System, None));
     }
 
-    #[test]
-    fn startup_tabs_follow_the_mode() {
-        let mut config = Config::default();
-        assert_eq!(startup_tabs(&config, None), vec![None]);
-        assert_eq!(startup_tabs(&config, Some("example.com")), vec![Some("example.com".to_string())]);
-        config.general.startup_mode = StartupMode::Custom;
-        config.general.homepage_url = "https://home.example".into();
-        assert_eq!(startup_tabs(&config, None), vec![Some("https://home.example".to_string())]);
-        assert_eq!(startup_tabs(&config, Some("a.b")), vec![Some("a.b".to_string())]);
-        config.general.homepage_url.clear();
-        assert_eq!(startup_tabs(&config, None), vec![None]);
+    /// The cached icon of a site.
+    fn icon_of(&self, url: &str) -> Option<slint::Image> {
+        let host = services::host_of(url);
+        if host.is_empty() {
+            return None;
+        }
+        if let Some(icon) = self.icons.borrow().get(&host) {
+            return icon.clone();
+        }
+        let icon = crate::system::favicons::image(&crate::system::favicons::cache_dir(), &host);
+        self.icons.borrow_mut().insert(host, icon.clone());
+        icon
     }
 
-    #[test]
-    fn titles_fall_back_to_the_host() {
-        assert_eq!(display_title("", "https://www.example.com/x"), "example.com");
-        assert_eq!(display_title("  Hi ", "https://x.y"), "Hi");
-        assert_eq!(display_title("", "about:blank"), "New Tab");
-        assert_eq!(tab_initial("", "https://www.example.com"), "E");
+    fn refresh_downloads(&self) {
+        let (running, progress) = self.services.downloads.summary();
+        let shell = self.shell();
+        shell.set_downloads_active(running as i32);
+        shell.set_downloads_progress(progress);
+        if shell.get_popover() == Popover::Downloads {
+            let rows = self.services.downloads.rows(6);
+            shell.set_downloads(model(
+                rows.iter()
+                    .map(|r| crate::ui::DownloadRow {
+                        id: r.id as i32,
+                        name: r.name.as_str().into(),
+                        detail: r.detail().into(),
+                        state: r.state.into(),
+                        progress: r.progress(),
+                    })
+                    .collect(),
+            ));
+        }
+    }
+
+    pub fn media_changed(&self) {
+        let time = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
+        let rows = self
+            .services
+            .media
+            .list()
+            .into_iter()
+            .map(|(view, state)| crate::ui::MediaRow {
+                view: view as i32,
+                title: state.title.as_str().into(),
+                artist: state.artist.as_str().into(),
+                playing: state.playing,
+                next: state.next,
+                previous: state.previous,
+                position: if state.duration > 0.0 { (state.position / state.duration) as f32 } else { 0.0 },
+                time: if state.duration > 0.0 { format!("{} / {}", time(state.position), time(state.duration)) } else { String::new() }.into(),
+            })
+            .collect::<Vec<_>>();
+        if rows.is_empty() && self.shell().get_popover() == Popover::Media {
+            self.close_popover();
+        }
+        self.shell().set_media(model(rows));
+        self.sync_tabs();
+    }
+
+    pub fn cookies_rejected(&self, view: ViewId) {
+        let active = self.active_view().is_some_and(|v| v.id == view);
+        if active {
+            self.toast("Cookie banner rejected for you.");
+        }
+    }
+
+    pub fn refresh_user_content(&self) {
+        self.views().iter().for_each(cdp::refresh_user_content);
+    }
+
+    /// A script changed its stored values; they are part of what is injected.
+    pub fn user_values_changed(&self) {
+        self.services.userscripts.rebuild(&self.services.config());
+        self.refresh_user_content();
     }
 }

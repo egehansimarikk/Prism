@@ -1,41 +1,23 @@
 //! Desktop-environment integration: file manager, colour scheme, default browser.
 //!
-//! D-Bus calls go through GIO (already linked via GTK) on the UI thread with
-//! short timeouts; process-spawning helpers are blocking and meant for
-//! `spawn_blocking`.
+//! D-Bus goes through zbus. Everything here blocks for a moment; call it from
+//! `spawn_blocking` unless noted.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use gtk::gio;
-use gtk::glib::{self, ToVariant};
-
 const DESKTOP_ID: &str = "prism.desktop";
 
-fn session_bus() -> Option<gio::DBusConnection> {
-    gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok()
-}
-
 /// Reveal `path` in the file manager (`org.freedesktop.FileManager1.ShowItems`),
-/// falling back to opening the parent folder with `xdg-open`.
-pub fn show_in_folder(path: &Path) {
-    let uri = url::Url::from_file_path(path).map(|u| u.to_string()).ok();
-    let shown = uri.zip(session_bus()).is_some_and(|(uri, bus)| {
-        let args = (vec![uri], String::new()).to_variant();
-        bus.call_sync(
-            Some("org.freedesktop.FileManager1"),
-            "/org/freedesktop/FileManager1",
-            "org.freedesktop.FileManager1",
-            "ShowItems",
-            Some(&args),
-            None,
-            gio::DBusCallFlags::NONE,
-            2000,
-            None::<&gio::Cancellable>,
-        )
-        .is_ok()
-    });
-    if !shown {
+/// falling back to opening the parent folder.
+pub async fn show_in_folder(path: &Path) {
+    let shown = async {
+        let uri = url::Url::from_file_path(path).ok()?.to_string();
+        let bus = zbus::Connection::session().await.ok()?;
+        let name = Some("org.freedesktop.FileManager1");
+        bus.call_method(name, "/org/freedesktop/FileManager1", name, "ShowItems", &(vec![uri], "")).await.ok()
+    };
+    if shown.await.is_none() {
         open_path(path.parent().unwrap_or(path));
     }
 }
@@ -54,58 +36,54 @@ pub fn open_path(path: &Path) {
 }
 
 /// The desktop's preferred colour scheme from the XDG settings portal
-/// (`Some(true)` = dark). Falls back to GNOME's `color-scheme` key.
-pub fn prefers_dark() -> Option<bool> {
-    if let Some(bus) = session_bus() {
-        let args = ("org.freedesktop.appearance", "color-scheme").to_variant();
-        for method in ["ReadOne", "Read"] {
-            let reply = bus.call_sync(
-                Some("org.freedesktop.portal.Desktop"),
-                "/org/freedesktop/portal/desktop",
-                "org.freedesktop.portal.Settings",
-                method,
-                Some(&args),
-                None,
-                gio::DBusCallFlags::NONE,
-                500,
-                None::<&gio::Cancellable>,
-            );
-            if let Ok(reply) = reply {
-                if let Some(value) = unwrap_u32(&reply.child_value(0)) {
-                    // 0 = no preference, 1 = prefer dark, 2 = prefer light.
-                    return match value {
-                        1 => Some(true),
-                        2 => Some(false),
-                        _ => None,
-                    };
-                }
-            }
-        }
-    }
-    let out = Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
-        .stderr(Stdio::null())
-        .output()
+/// (`Some(true)` = dark, `None` = no preference or no portal).
+pub async fn prefers_dark() -> Option<bool> {
+    let bus = zbus::Connection::session().await.ok()?;
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "Read",
+            &("org.freedesktop.appearance", "color-scheme"),
+        )
+        .await
         .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if text.contains("dark") {
-        Some(true)
-    } else if text.contains("light") {
-        Some(false)
-    } else {
-        None
+    let body = reply.body();
+    let value: zbus::zvariant::Value = body.deserialize().ok()?;
+    scheme(&value)
+}
+
+/// 1 = prefer dark, 2 = prefer light; possibly wrapped in several variants.
+pub fn scheme(value: &zbus::zvariant::Value) -> Option<bool> {
+    match value {
+        zbus::zvariant::Value::Value(inner) => scheme(inner),
+        zbus::zvariant::Value::U32(1) => Some(true),
+        zbus::zvariant::Value::U32(2) => Some(false),
+        _ => None,
     }
 }
 
-fn unwrap_u32(v: &glib::Variant) -> Option<u32> {
-    let mut current = v.clone();
-    for _ in 0..4 {
-        if let Some(n) = current.get::<u32>() {
-            return Some(n);
+/// Call `changed` whenever the desktop switches between dark and light.
+pub async fn watch_scheme(changed: impl Fn(Option<bool>)) -> zbus::Result<()> {
+    use futures_util::StreamExt;
+    let bus = zbus::Connection::session().await?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.freedesktop.portal.Settings")?
+        .member("SettingChanged")?
+        .build();
+    let mut signals = zbus::MessageStream::for_match_rule(rule, &bus, Some(8)).await?;
+    while let Some(Ok(message)) = signals.next().await {
+        let body = message.body();
+        if let Ok((namespace, key, value)) = body.deserialize::<(String, String, zbus::zvariant::Value)>()
+            && namespace == "org.freedesktop.appearance"
+            && key == "color-scheme"
+        {
+            changed(scheme(&value));
         }
-        current = current.as_variant()?;
     }
-    None
+    Ok(())
 }
 
 /// Whether Prism is the desktop's default web browser.

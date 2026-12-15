@@ -1,0 +1,199 @@
+// What the window shows. Rust fills these properties; the components call the
+// commands. `command` names are handled in src/app/commands.rs.
+
+export struct TabRow {
+    // 0 = tab, 1 = group header
+    kind: int,
+    id: int,
+    title: string,
+    initial: string,
+    icon: image,
+    has-icon: bool,
+    active: bool,
+    // Shown in the other half of a split view.
+    shown: bool,
+    loading: bool,
+    pinned: bool,
+    muted: bool,
+    audible: bool,
+    sleeping: bool,
+    grouped: bool,
+    group-color: color,
+    collapsed: bool,
+    // Tabs in the group.
+    count: int,
+}
+
+export struct Pane {
+    tab: int,
+    url: string,
+    loading: bool,
+    can-back: bool,
+    can-forward: bool,
+    crashed: bool,
+    cursor: MouseCursor,
+}
+
+// Kept apart from Pane: this one changes with every frame of a page.
+export struct Frame {
+    page: image,
+    width: length,
+    height: length,
+    has-popup: bool,
+    popup: image,
+    popup-x: length,
+    popup-y: length,
+    popup-width: length,
+    popup-height: length,
+}
+
+export struct Suggestion {
+    title: string,
+    url: string,
+    // search, history, bookmark, tab, go
+    kind: string,
+    tab: int,
+}
+
+export struct LinkRow { id: int, title: string, url: string, icon: image, has-icon: bool, initial: string }
+export struct ExtensionButton { id: string, name: string, icon: image, has-icon: bool, initial: string, badge: string, pinned: bool }
+export struct DownloadRow { id: int, name: string, detail: string, state: string, progress: float }
+export struct MediaRow { view: int, title: string, artist: string, playing: bool, next: bool, previous: bool, position: float, time: string }
+export struct PermissionRow { key: string, label: string, value: int }
+export struct ProfileRow { id: string, name: string, avatar: string, color: color, current: bool }
+export struct MenuRow { id: string, text: string, icon: string, trailing: string, enabled: bool, separator: bool, checked: bool }
+export struct AccountRow { id: int, username: string, site: string }
+
+export struct Prompt {
+    visible: bool,
+    title: string,
+    message: string,
+    lines: [string],
+    has-input: bool,
+    input-label: string,
+    has-secret: bool,
+    secret-label: string,
+    accept: string,
+    reject: string,
+    danger: bool,
+    has-remember: bool,
+}
+
+export enum Popover {
+    none, suggestions, downloads, menu, site, media, profiles, context, logins, extension, extensions, group, capture, print
+}
+
+export global Shell {
+    // ---------------- Tabs ----------------
+    in property <[TabRow]> tabs;
+    in property <bool> vertical;
+    in-out property <length> vertical-width: 260px;
+    in-out property <string> tab-filter;
+    in property <bool> compact;
+
+    // ---------------- Panes ----------------
+    in property <[Pane]> panes;
+    in property <[Frame]> frames;
+    in-out property <float> split-ratio: 0.5;
+    in property <int> focused-pane;
+    in property <bool> fullscreen;
+
+    // ---------------- Address bar ----------------
+    in-out property <string> url;
+    in property <bool> secure;
+    in property <bool> insecure;
+    in property <bool> web;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> loading;
+    in property <float> progress;
+    in property <bool> bookmarked;
+    in property <int> zoom: 100;
+    in property <bool> shield;
+    in property <int> blocked;
+    in property <bool> has-logins;
+    in property <bool> popup-blocked;
+    in property <bool> reader;
+    in property <[Suggestion]> suggestions;
+    in-out property <int> suggestion: -1;
+
+    // ---------------- Toolbar ----------------
+    in property <bool> home-button;
+    in property <bool> bookmarks-bar;
+    in property <[LinkRow]> bookmarks;
+    in property <[ExtensionButton]> extensions;
+    in property <int> downloads-active;
+    in property <float> downloads-progress;
+    in property <ProfileRow> profile;
+    in property <string> update;
+
+    // ---------------- Popovers ----------------
+    in-out property <Popover> popover;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <[DownloadRow]> downloads;
+    in property <[MediaRow]> media;
+    in property <[ProfileRow]> profiles;
+    in property <[MenuRow]> menu;
+    in property <[MenuRow]> context;
+    in property <[AccountRow]> accounts;
+    in property <length> extension-width: 320px;
+    in property <length> extension-height: 200px;
+    in-out property <string> group-name;
+    in property <int> group-color;
+    in property <[color]> group-colors;
+
+    in property <string> site-host;
+    in property <string> site-security;
+    in property <string> site-issuer;
+    in property <string> site-expiry;
+    in property <[PermissionRow]> permissions;
+    in property <[MenuRow]> site-scripts;
+
+    // ---------------- Prompts ----------------
+    in property <Prompt> prompt;
+    in-out property <string> prompt-input;
+    in-out property <string> prompt-secret;
+    in-out property <bool> prompt-remember;
+    in property <bool> offer-save;
+    in property <string> offer-site;
+    in property <string> offer-user;
+    in property <bool> offer-update;
+
+    in property <string> toast;
+    in property <string> toast-action;
+    in property <bool> toast-error;
+    in property <string> status;
+    in property <string> tooltip;
+    in property <length> tooltip-x;
+    in property <length> tooltip-y;
+
+    // ---------------- Find ----------------
+    in-out property <bool> find-open;
+    in-out property <string> find-text;
+    in-out property <bool> find-case;
+    in property <int> find-current;
+    in property <int> find-total;
+
+    callback command(string);
+    callback tab-command(string, int);
+    callback item(string, string);
+    callback navigate(string);
+    callback navigate-pane(int, string);
+    callback pane-command(int, string);
+    callback edited(string);
+    callback choose-suggestion(int);
+    callback move-tab(int, int);
+    callback filter-tabs(string);
+    callback set-permission(string, int);
+    callback prompt-answer(bool);
+    callback rename-group(string);
+    callback find-changed();
+    callback print-pdf(int, bool, int);
+
+    // Pages. surface: 0 and 1 = panes, 2 = extension pop-up.
+    callback pointer(int, PointerEventKind, PointerEventButton, length, length);
+    callback scroll(int, length, length, length, length);
+    callback resized(int, length, length);
+    callback left(int);
+}

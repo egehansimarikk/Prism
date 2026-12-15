@@ -1,0 +1,335 @@
+import { Theme, Icons, Icon, IconButton, LinearProgress } from "theme.slint";
+import { Shell, Popover, ExtensionButton } from "state.slint";
+import { SiteIcon } from "tabs.slint";
+
+component Omnibox inherits Rectangle {
+    out property <bool> has-focus: input.has-focus;
+    private property <bool> list-open: Shell.popover == Popover.suggestions && Shell.suggestions.length > 0;
+    public function focus-and-select() { input.focus(); input.select-all(); }
+    public function blur() { input.clear-focus(); }
+
+    height: 44px;
+    border-radius: Theme.omnibox-radius;
+    background: input.has-focus ? Theme.surface-container-highest
+        : pill-ta.has-hover ? Theme.surface-container-high.mix(Theme.on-surface, 1 - Theme.hover-opacity) : Theme.surface-container-high;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: Theme.primary;
+    clip: true;
+    animate background, border-width { duration: Theme.motion-short; }
+
+    pill-ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && !input.has-focus) { root.focus-and-select(); }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            spacing: 6px;
+
+            site := Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: Shell.popover == Popover.site ? Theme.secondary-container : site-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+                accessible-role: button;
+                accessible-label: "Site information and permissions";
+                accessible-action-default => { Shell.command("site-info"); }
+                Icon {
+                    size: 18px;
+                    icon: Shell.secure ? Icons.lock : Shell.insecure ? Icons.warning : Shell.web ? Icons.info : Icons.search;
+                    tint: Shell.secure ? Theme.success : Shell.insecure ? Theme.error : Theme.on-surface-variant;
+                }
+                site-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                clip: true;
+                FocusScope {
+                    capture-key-pressed(event) => {
+                        if (root.list-open && event.text == Key.DownArrow) {
+                            Shell.suggestion = Shell.suggestion + 1 >= Shell.suggestions.length ? -1 : Shell.suggestion + 1;
+                            return accept;
+                        }
+                        if (root.list-open && event.text == Key.UpArrow) {
+                            Shell.suggestion = Shell.suggestion < 0 ? Shell.suggestions.length - 1 : Shell.suggestion - 1;
+                            return accept;
+                        }
+                        if (event.text == Key.Escape) { Shell.command("escape"); return accept; }
+                        reject
+                    }
+                    input := TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        text <=> Shell.url;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: Theme.body-lg;
+                        color: Theme.on-surface;
+                        selection-background-color: Theme.primary.with-alpha(0.35);
+                        selection-foreground-color: Theme.on-surface;
+                        accessible-role: text-input;
+                        accessible-label: "Address and search bar";
+                        edited => { Shell.edited(self.text); }
+                        accepted => {
+                            if (root.list-open && Shell.suggestion >= 0) { Shell.choose-suggestion(Shell.suggestion); } else { Shell.navigate(self.text); }
+                        }
+                        changed has-focus => { if (!self.has-focus) { Shell.command("omnibox-left"); } }
+                    }
+                }
+                if Shell.url == "": Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Search or enter address";
+                    vertical-alignment: center;
+                    font-size: Theme.body-lg;
+                    color: Theme.on-surface-variant;
+                }
+            }
+
+            if Shell.popup-blocked: IconButton { y: 4px; size: 36px; icon: Icons.open-external; badge: true; tooltip: "A pop-up was blocked"; clicked => { Shell.command("site-info"); } }
+            if Shell.has-logins: IconButton { y: 4px; size: 36px; icon: Icons.key; tooltip: "Fill in a saved password"; selected: Shell.popover == Popover.logins; clicked => { Shell.command("logins"); } }
+
+            if Shell.zoom != 100: Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 30px;
+                border-radius: 15px;
+                background: Theme.secondary-container;
+                HorizontalLayout {
+                    padding-left: 2px;
+                    padding-right: 2px;
+                    IconButton { y: 1px; size: 28px; icon-size: 16px; icon: Icons.minus; tooltip: "Zoom out (Ctrl+-)"; clicked => { Shell.command("zoom-out"); } }
+                    Text {
+                        min-width: 40px;
+                        text: Shell.zoom + "%";
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: Theme.label-md;
+                        font-weight: 600;
+                        color: Theme.on-secondary-container;
+                        TouchArea { mouse-cursor: pointer; clicked => { Shell.command("zoom-reset"); } }
+                    }
+                    IconButton { y: 1px; size: 28px; icon-size: 16px; icon: Icons.add; tooltip: "Zoom in (Ctrl+=)"; clicked => { Shell.command("zoom-in"); } }
+                }
+            }
+            if Shell.reader: IconButton { y: 4px; size: 36px; icon: Icons.article; tooltip: "Reader mode (Ctrl+Alt+R)"; clicked => { Shell.command("reader"); } }
+            // Live counter of blocked requests; a click opens the site panel with the switch.
+            if Shell.web: Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: Shell.blocked > 0 ? count.preferred-width + 40px : 36px;
+                height: 32px;
+                border-radius: 16px;
+                background: shield-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+                accessible-role: button;
+                accessible-label: "Blocking: " + Shell.blocked + " on this page";
+                accessible-action-default => { Shell.command("site-info"); }
+                Icon { x: 9px; size: 18px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface.with-alpha(0.38); }
+                count := Text {
+                    x: 31px;
+                    height: parent.height;
+                    visible: Shell.blocked > 0;
+                    text: Shell.blocked;
+                    vertical-alignment: center;
+                    font-size: Theme.label-md;
+                    font-weight: 600;
+                    color: Theme.on-surface-variant;
+                }
+                shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
+            }
+            if Shell.web: IconButton {
+                y: 4px;
+                size: 36px;
+                icon: Shell.bookmarked ? Icons.star : Icons.star-outline;
+                tooltip: Shell.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
+                clicked => { Shell.command("bookmark"); }
+            }
+        }
+    }
+    if Shell.loading: LinearProgress {
+        x: 22px;
+        y: parent.height - 3px;
+        width: parent.width - 44px;
+        height: 2px;
+        progress: Shell.progress;
+    }
+}
+
+component ExtensionIcon inherits Rectangle {
+    in property <ExtensionButton> extension;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+    accessible-role: button;
+    accessible-label: extension.name;
+    accessible-action-default => { Shell.item("extension", root.extension.id); }
+    SiteIcon { icon: root.extension.icon; has-icon: root.extension.has-icon; initial: root.extension.initial; }
+    if root.extension.badge != "": Rectangle {
+        x: parent.width - self.width;
+        y: parent.height - 14px;
+        width: badge.preferred-width + 8px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.primary;
+        badge := Text { text: root.extension.badge; font-size: 9px; font-weight: 700; color: Theme.on-primary; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Shell.item("extension-menu", root.extension.id); }
+        }
+        clicked => { Shell.item("extension", root.extension.id); }
+    }
+}
+
+export component Toolbar inherits Rectangle {
+    out property <bool> omnibox-focused: omnibox.has-focus;
+    out property <length> omnibox-x: omnibox.absolute-position.x;
+    out property <length> omnibox-width: omnibox.width;
+    public function focus-omnibox() { omnibox.focus-and-select(); }
+    public function blur-omnibox() { omnibox.blur(); }
+
+    height: Shell.compact ? 52px : 60px;
+    background: Theme.surface;
+    private property <length> top: (root.height - 40px) / 2;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 2px;
+        IconButton { y: root.top; icon: Icons.back; tooltip: "Back (Alt+←)"; enabled: Shell.can-back; clicked => { Shell.command("back"); } }
+        IconButton { y: root.top; icon: Icons.forward; tooltip: "Forward (Alt+→)"; enabled: Shell.can-forward; clicked => { Shell.command("forward"); } }
+        IconButton { y: root.top; icon: Shell.loading ? Icons.close : Icons.reload; tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)"; clicked => { Shell.command(Shell.loading ? "stop" : "reload"); } }
+        if Shell.home-button: IconButton { y: root.top; icon: Icons.home; tooltip: "Home"; clicked => { Shell.command("home"); } }
+        Rectangle { width: 4px; }
+        omnibox := Omnibox { y: (root.height - self.height) / 2; horizontal-stretch: 1; }
+        Rectangle { width: 4px; }
+        for extension in Shell.extensions: Rectangle {
+            width: extension.pinned ? 36px : 0px;
+            if extension.pinned: ExtensionIcon { extension: extension; }
+        }
+        if Shell.extensions.length > 0: IconButton { y: root.top; icon: Icons.extension; tooltip: "Extensions"; selected: Shell.popover == Popover.extensions; clicked => { Shell.command("extensions-list"); } }
+        if Shell.media.length > 0: IconButton { y: root.top; icon: Icons.music; tooltip: "Media"; selected: Shell.popover == Popover.media; clicked => { Shell.command("media"); } }
+        Rectangle {
+            width: 40px;
+            IconButton { icon: Icons.download; tooltip: "Downloads (Ctrl+J)"; selected: Shell.popover == Popover.downloads; clicked => { Shell.command("downloads"); } }
+            if Shell.downloads-active > 0: LinearProgress { x: 8px; y: root.height - root.top - 5px; width: 24px; height: 3px; progress: Shell.downloads-progress; }
+        }
+        Rectangle {
+            width: 40px;
+            accessible-role: button;
+            accessible-label: "Profile " + Shell.profile.name;
+            accessible-action-default => { Shell.command("profiles"); }
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 15px;
+                background: Shell.profile.color;
+                border-width: profile-ta.has-hover || Shell.popover == Popover.profiles ? 2px : 0px;
+                border-color: Theme.on-surface;
+                Text { text: Shell.profile.avatar; font-size: 16px; }
+            }
+            profile-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("profiles"); } }
+        }
+        IconButton { y: root.top; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; badge: Shell.update != ""; badge-color: Theme.primary; clicked => { Shell.command("menu"); } }
+    }
+}
+
+export component BookmarksBar inherits Rectangle {
+    height: 36px;
+    background: Theme.surface;
+    clip: true;
+    HorizontalLayout {
+        alignment: start;
+        padding-left: 12px;
+        padding-bottom: 4px;
+        spacing: 2px;
+        for link in Shell.bookmarks: Rectangle {
+            height: 30px;
+            min-width: 40px;
+            max-width: 190px;
+            border-radius: 15px;
+            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            accessible-role: button;
+            accessible-label: link.title;
+            accessible-action-default => { Shell.navigate(link.url); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 8px;
+                SiteIcon { y: (parent.height - self.height) / 2; icon: link.icon; has-icon: link.has-icon; initial: link.initial; }
+                Text { text: link.title; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-lg; color: Theme.on-surface; }
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Shell.navigate(link.url); }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.middle) { Shell.item("open-background", link.url); }
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Shell.item("bookmark-menu", link.id); }
+                }
+            }
+        }
+    }
+}
+
+export component FindBar inherits Rectangle {
+    public function focus-input() { input.focus(); input.select-all(); }
+    width: 420px;
+    height: 52px;
+    border-radius: Theme.shape-lg;
+    background: Theme.surface-container-high;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000055;
+    drop-shadow-offset-y: 3px;
+    TouchArea { }
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 16px;
+        spacing: 4px;
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+            FocusScope {
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Return) { Shell.command(event.modifiers.shift ? "find-previous" : "find-next"); return accept; }
+                    if (event.text == Key.Escape) { Shell.command("find-close"); return accept; }
+                    reject
+                }
+                input := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> Shell.find-text;
+                    single-line: true;
+                    vertical-alignment: center;
+                    color: Theme.on-surface;
+                    selection-background-color: Theme.primary.with-alpha(0.35);
+                    accessible-label: "Find in page";
+                    edited => { Shell.find-changed(); }
+                }
+            }
+            if Shell.find-text == "": Text { width: parent.width; height: parent.height; text: "Find in page"; vertical-alignment: center; color: Theme.on-surface-variant; }
+        }
+        Text {
+            text: Shell.find-text == "" ? "" : Shell.find-total == 0 ? "No results" : Shell.find-current + " / " + Shell.find-total;
+            vertical-alignment: center;
+            font-size: Theme.label-md;
+            color: Shell.find-text != "" && Shell.find-total == 0 ? Theme.error : Theme.on-surface-variant;
+        }
+        Rectangle {
+            width: 40px;
+            border-radius: 20px;
+            background: Shell.find-case ? Theme.secondary-container : case-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            accessible-role: button;
+            accessible-label: "Match case";
+            accessible-checkable: true;
+            accessible-checked: Shell.find-case;
+            Text { text: "Aa"; font-weight: 600; color: Shell.find-case ? Theme.on-secondary-container : Theme.on-surface-variant; }
+            case-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.find-case = !Shell.find-case; Shell.find-changed(); } }
+        }
+        IconButton { icon: Icons.up; tooltip: "Previous (Shift+Enter)"; enabled: Shell.find-total > 0; clicked => { Shell.command("find-previous"); } }
+        IconButton { icon: Icons.down; tooltip: "Next (Enter)"; enabled: Shell.find-total > 0; clicked => { Shell.command("find-next"); } }
+        IconButton { icon: Icons.close; tooltip: "Close (Esc)"; clicked => { Shell.command("find-close"); } }
+    }
+}
