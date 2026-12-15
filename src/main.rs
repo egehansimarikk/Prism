@@ -121,6 +121,7 @@ fn run(cli: Cli) -> Result<()> {
         let _ = services::db().clear_history(0);
     }
     services.save_counters();
+    cef_engine::view::close_all();
     cef::shutdown();
     if services.config().privacy.clear_on_exit {
         clear_site_data(&chromium.join("Default"));

@@ -98,7 +98,8 @@ pub fn attach(view: &View, ready: impl FnOnce() + Send + 'static) {
 }
 
 fn set_up(view: &View, session: Option<String>, ready: impl FnOnce() + Send + 'static) {
-    call(view, session.clone(), "Page.enable", json!({}), |_| {});
+    // No `Page.enable`: no Page event is used, and enabling the domain on a page
+    // that is still being created re-enters Chromium's observer lists.
     call(view, session.clone(), "Runtime.addBinding", json!({ "name": BINDING, "executionContextName": WORLD }), |_| {});
     call(
         view,
@@ -203,8 +204,8 @@ pub fn call(
             reply(Err("the page is not available".into()));
         }
     };
-    // Keep commands in order: a nested call from CEF's UI thread goes out at once.
-    if currently_on(ThreadId::UI) == 1 { send() } else { on_ui(send) }
+    // Always queued: a command sent from inside an observer callback re-enters CEF.
+    on_ui(send);
 }
 
 /// Answer a message: calls `globalThis.__prismReceive(json)` in the sender's world.

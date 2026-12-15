@@ -1,7 +1,7 @@
 //! One web page: a windowless CEF browser, its frames and its content bridge.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use cef::*;
 use serde_json::{Value, json};
@@ -13,6 +13,19 @@ use super::{FRAME_RATE, cdp, emit, hardware_usable, on_ui};
 pub type ViewId = u32;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Pages whose browser exists; shutdown waits for it to empty.
+static LIVE: (Mutex<Vec<View>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+
+/// Close every page and wait until CEF has released them; call before `cef::shutdown()`.
+pub fn close_all() {
+    let views = lock(&LIVE.0).clone();
+    for view in views {
+        view.close();
+    }
+    let live = lock(&LIVE.0);
+    let _ = LIVE.1.wait_timeout_while(live, std::time::Duration::from_secs(5), |l| !l.is_empty());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewKind {
@@ -136,18 +149,23 @@ impl View {
         }
     }
 
-    /// CEF created the browser (its UI thread).
+    /// CEF created the browser. Called from inside `on_after_created`, so it only
+    /// stores the handle; everything that talks to the browser runs afterwards.
     pub(super) fn attached(&self, browser: &Browser) {
         *lock(&self.browser) = Some(browser.clone());
+        lock(&LIVE.0).push(self.clone());
+        let view = self.clone();
+        on_ui(move || view.start());
+    }
+
+    /// The first thing done with a fresh browser, outside of CEF's callback.
+    fn start(&self) {
+        let Some(host) = self.browser().and_then(|b| b.host()) else { return };
         if self.closed.load(Ordering::Relaxed) {
-            if let Some(host) = browser.host() {
-                host.close_browser(1);
-            }
+            host.close_browser(1);
             return;
         }
-        if self.kind == ViewKind::ExtensionPopup
-            && let Some(host) = browser.host()
-        {
+        if self.kind == ViewKind::ExtensionPopup {
             host.set_auto_resize_enabled(1, Some(&Size { width: 25, height: 25 }), Some(&Size { width: 800, height: 600 }));
         }
         let url = lock(&self.start_url).take();
@@ -159,9 +177,20 @@ impl View {
         });
     }
 
+    /// CEF is about to destroy the browser. Called from inside `on_before_close`:
+    /// releasing handles and observers waits until that callback has returned.
     pub(super) fn detached(&self) {
-        *lock(&self.browser) = None;
-        self.cdp.close();
+        let view = self.clone();
+        on_ui(move || {
+            *lock(&view.browser) = None;
+            view.cdp.close();
+            {
+                let mut live = lock(&LIVE.0);
+                live.retain(|v| v.id != view.id);
+                LIVE.1.notify_all();
+            }
+            emit(EngineEvent::Closed { view: view.id });
+        });
     }
 
     pub fn browser(&self) -> Option<Browser> {

@@ -98,8 +98,11 @@ impl Sites {
         on_ui(move || {
             let (Some(context), Some(value)) = (request_context_get_global_context(), value_create()) else { return };
             value.set_int(mode);
-            let mut error = CefString::default();
-            if context.set_preference(Some(&"profile.cookie_controls_mode".into()), Some(&mut value.clone()), Some(&mut error)) != 1 {
+            // CEF refuses the call (returning 0, no message) unless `error` points at a
+            // real string, so it must not be `CefString::default()`.
+            let mut error = CefString::from("");
+            let ok = context.set_preference(Some(&"profile.cookie_controls_mode".into()), Some(&mut value.clone()), Some(&mut error));
+            if ok != 1 {
                 eprintln!("prism: third-party cookie blocking could not be set: {error}");
             }
         });

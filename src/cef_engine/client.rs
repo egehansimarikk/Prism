@@ -367,7 +367,6 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.view.detached();
-            emit(EngineEvent::Closed { view: self.view.id });
         }
     }
 }
