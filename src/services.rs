@@ -58,6 +58,9 @@ pub fn init(profiles: Profiles, profile: &Profile) -> Result<&'static Services> 
             .map(|text| Config::from_legacy_toml(&text))
             .unwrap_or_default(),
     };
+    if let Err(err) = db.seed_default_pins() {
+        eprintln!("prism: the default shortcuts were not added: {err:#}");
+    }
     let blocked = db.setting(BLOCKED_KEY)?.and_then(|n| n.parse().ok()).unwrap_or(0);
     let services = Services {
         runtime: tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?,

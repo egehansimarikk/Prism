@@ -20,6 +20,7 @@ use crate::system::{favicons, weather};
 
 const MAX_WALLPAPER_BYTES: u64 = 32 * 1024 * 1024;
 const WALLPAPER_STEM: &str = "wallpaper";
+const WALLPAPER_EXTENSIONS: [&str; 3] = ["png", "jpg", "webp"];
 /// Tiles per row on the page.
 const COLUMNS: usize = 8;
 /// Visited pages considered for the fill (one tile per host).
@@ -63,10 +64,7 @@ pub fn data() -> Value {
     }
     let engine_icon = icon(icon_host(&config.general.search_engine_url.replace("%s", "x")));
     let (weather, loading) = weather_state(&config, false);
-    let wallpaper = config.appearance.newtab_wallpaper_path.as_deref().and_then(|path| {
-        let changed = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-        Some(format!("wallpaper?{}", changed.as_millis()))
-    });
+    let wallpaper = wallpaper_address(&services::get().dir, &config);
     let (light, dark) = crate::palette::from_seed(&config.appearance.accent_hex);
     json!({
         "template": config.general.search_engine_url,
@@ -123,12 +121,39 @@ pub fn icon_response(host: &str) -> Response {
     }
 }
 
+/// `wallpaper?<mtime>` (relative to `prism://newtab/`) while a readable picture is set.
+/// The query changes with the file, so a new picture is never shown from a stale copy.
+fn wallpaper_address(dir: &Path, config: &Config) -> Option<String> {
+    let path = wallpaper_file(dir, config)?;
+    let changed = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("wallpaper?{}", changed.as_millis()))
+}
+
+/// The stored name is relative to the profile folder. Older versions stored an
+/// absolute path, which `join` keeps as it is.
+fn wallpaper_file(dir: &Path, config: &Config) -> Option<PathBuf> {
+    config.appearance.newtab_wallpaper_path.as_deref().map(|name| dir.join(name))
+}
+
+/// `prism://newtab/wallpaper`: the picture with its real type; never cached.
 pub fn wallpaper_response() -> Response {
-    let path = services::get().config().appearance.newtab_wallpaper_path.clone();
-    match path.map(|p| read_image(Path::new(&p))) {
+    let services = services::get();
+    wallpaper_response_for(&services.dir, &services.config())
+}
+
+fn wallpaper_response_for(dir: &Path, config: &Config) -> Response {
+    match wallpaper_file(dir, config).map(|p| read_image(&p)) {
         Some(Ok((bytes, mime, _))) => Response::new(mime, bytes),
         _ => Response::error(404, "no wallpaper"),
     }
+}
+
+/// Delete the profile's copy of the picture, in every format it could have.
+fn remove_wallpaper_files(dir: &Path) {
+    for ext in WALLPAPER_EXTENSIONS {
+        let _ = std::fs::remove_file(dir.join(format!("{WALLPAPER_STEM}.{ext}")));
+    }
+    let _ = std::fs::remove_dir_all(dir.join(WALLPAPER_STEM)); // the layout before 0.3
 }
 
 /// What the page sent; the answer is the new [`data`].
@@ -152,7 +177,7 @@ pub fn act(message: &Value) -> Result<Value> {
         "rows" => services.update_config(|c| c.appearance.newtab_shortcut_rows = if message["value"] == 2 { 2 } else { 1 }),
         "choose-wallpaper" => choose_wallpaper()?,
         "reset-wallpaper" => {
-            let _ = std::fs::remove_dir_all(services.dir.join(WALLPAPER_STEM));
+            remove_wallpaper_files(&services.dir);
             services.update_config(|c| {
                 c.appearance.newtab_wallpaper_path = None;
                 if c.appearance.newtab_theme == NewTabTheme::CustomImage {
@@ -202,8 +227,11 @@ pub fn act(message: &Value) -> Result<Value> {
 // ---------------- Shortcuts ----------------
 
 fn tiles(config: &Config) -> Vec<Option<Tile>> {
-    let slots = config.appearance.newtab_shortcut_rows.clamp(1, 2) as usize * COLUMNS;
-    let db = db();
+    tiles_from(&db(), config.appearance.newtab_shortcut_rows)
+}
+
+fn tiles_from(db: &crate::storage::db::Database, rows: u8) -> Vec<Option<Tile>> {
+    let slots = rows.clamp(1, 2) as usize * COLUMNS;
     let pins = db.pins().unwrap_or_default();
     let frequent = db.frequent_history(FREQUENT_CANDIDATES).unwrap_or_default();
     let hidden = db.hidden_hosts().unwrap_or_default();
@@ -275,14 +303,18 @@ fn read_image(path: &Path) -> Result<(Vec<u8>, &'static str, &'static str)> {
     }
 }
 
-/// Keep a copy of `source` in `dir`, replacing the previous one.
-fn install_wallpaper(source: &Path, dir: &Path) -> Result<PathBuf> {
+/// Keep a copy of `source` as `<dir>/wallpaper.<ext>`, replacing the previous one.
+/// Returns the file name to store. The new copy is written before the old one goes.
+fn install_wallpaper(source: &Path, dir: &Path) -> Result<String> {
     let (bytes, _, ext) = read_image(source)?;
-    let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
-    let target = dir.join(format!("{WALLPAPER_STEM}.{ext}"));
-    crate::profiles::write_atomic(&target, &bytes)?;
-    Ok(target)
+    let name = format!("{WALLPAPER_STEM}.{ext}");
+    crate::profiles::write_atomic(&dir.join(&name), &bytes)?;
+    for other in WALLPAPER_EXTENSIONS.iter().filter(|e| **e != ext) {
+        let _ = std::fs::remove_file(dir.join(format!("{WALLPAPER_STEM}.{other}")));
+    }
+    let _ = std::fs::remove_dir_all(dir.join(WALLPAPER_STEM)); // the layout before 0.3
+    Ok(name)
 }
 
 fn choose_wallpaper() -> Result<()> {
@@ -296,9 +328,9 @@ fn choose_wallpaper() -> Result<()> {
         dialog.pick_file().await
     });
     if let Some(file) = picked {
-        let path = install_wallpaper(file.path(), &services.dir.join(WALLPAPER_STEM))?;
+        let name = install_wallpaper(file.path(), &services.dir)?;
         services.update_config(|c| {
-            c.appearance.newtab_wallpaper_path = Some(path.display().to_string());
+            c.appearance.newtab_wallpaper_path = Some(name);
             c.appearance.newtab_theme = NewTabTheme::CustomImage;
         });
     }
@@ -404,18 +436,88 @@ mod tests {
     }
 
     #[test]
-    fn wallpapers_are_copied_and_checked() {
+    fn wallpapers_are_copied_into_the_profile_and_checked() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("photo.JPEG");
         std::fs::write(&source, PNG).unwrap(); // a PNG with a misleading name
-        let store = dir.path().join("store");
-        let path = install_wallpaper(&source, &store).unwrap();
-        assert_eq!(path, store.join("wallpaper.png"));
-        assert_eq!(std::fs::read(&path).unwrap(), PNG);
+        let profile = dir.path().join("profile");
+        let name = install_wallpaper(&source, &profile).unwrap();
+        assert_eq!(name, "wallpaper.png");
+        assert_eq!(std::fs::read(profile.join(&name)).unwrap(), PNG);
         // Choosing the installed copy again must not lose it.
-        assert_eq!(std::fs::read(install_wallpaper(&path, &store).unwrap()).unwrap(), PNG);
+        let again = install_wallpaper(&profile.join(&name), &profile).unwrap();
+        assert_eq!(std::fs::read(profile.join(again)).unwrap(), PNG);
         std::fs::write(&source, "hello").unwrap();
-        assert!(install_wallpaper(&source, &store).is_err());
-        assert!(path.exists(), "a bad choice leaves the old picture");
+        assert!(install_wallpaper(&source, &profile).is_err());
+        assert!(profile.join("wallpaper.png").exists(), "a bad choice leaves the old picture");
+        // A picture of another type replaces the old file instead of sitting beside it.
+        std::fs::write(&source, b"\xff\xd8\xff\xe0\0\x10JFIF").unwrap();
+        assert_eq!(install_wallpaper(&source, &profile).unwrap(), "wallpaper.jpg");
+        assert!(!profile.join("wallpaper.png").exists());
+        remove_wallpaper_files(&profile);
+        assert!(!profile.join("wallpaper.jpg").exists());
+    }
+
+    #[test]
+    fn the_scheme_serves_the_saved_wallpaper_with_its_real_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        assert_eq!(wallpaper_response_for(dir.path(), &config).status, 404, "none chosen");
+        assert_eq!(wallpaper_address(dir.path(), &config), None);
+
+        let source = dir.path().join("pick.bin");
+        std::fs::write(&source, PNG).unwrap();
+        config.appearance.newtab_wallpaper_path = Some(install_wallpaper(&source, dir.path()).unwrap());
+        let response = wallpaper_response_for(dir.path(), &config);
+        assert_eq!((response.status, response.mime, response.body.as_slice()), (200, "image/png", PNG));
+        assert!(wallpaper_address(dir.path(), &config).unwrap().starts_with("wallpaper?"));
+
+        // Reset: files gone, so the page gets no address and the scheme answers 404.
+        remove_wallpaper_files(dir.path());
+        assert_eq!(wallpaper_response_for(dir.path(), &config).status, 404);
+        assert_eq!(wallpaper_address(dir.path(), &config), None);
+    }
+
+    #[test]
+    fn a_stored_absolute_path_from_an_older_version_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.png");
+        std::fs::write(&old, PNG).unwrap();
+        let mut config = Config::default();
+        config.appearance.newtab_wallpaper_path = Some(old.display().to_string());
+        assert_eq!(wallpaper_response_for(Path::new("/nonexistent"), &config).status, 200);
+    }
+
+    #[test]
+    fn look_and_shortcuts_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        {
+            let db = crate::storage::db::Database::open(&path).unwrap();
+            db.seed_default_pins().unwrap();
+            let mut config = Config::default();
+            config.appearance.newtab_theme = NewTabTheme::Midnight;
+            config.appearance.newtab_wallpaper_dim = 0.6;
+            config.appearance.newtab_shortcut_rows = 2;
+            config.appearance.newtab_weather_enabled = true;
+            config.appearance.newtab_weather_city = "Izmir".into();
+            config.appearance.newtab_wallpaper_path = Some("wallpaper.webp".into());
+            db.set_setting(crate::services::CONFIG_KEY, &config.to_json()).unwrap();
+            db.set_pin(8, "https://mine.test/", "Mine").unwrap();
+        }
+        let db = crate::storage::db::Database::open(&path).unwrap();
+        assert!(!db.seed_default_pins().unwrap(), "already seeded");
+        let config = Config::from_json(&db.setting(crate::services::CONFIG_KEY).unwrap().unwrap());
+        let a = &config.appearance;
+        assert_eq!(
+            (a.newtab_theme, a.newtab_wallpaper_dim, a.newtab_shortcut_rows, a.newtab_weather_enabled, a.newtab_weather_city.as_str()),
+            (NewTabTheme::Midnight, 0.6, 2, true, "Izmir")
+        );
+        assert_eq!(a.newtab_wallpaper_path.as_deref(), Some("wallpaper.webp"));
+        // A fresh profile shows its shortcuts straight away, before any history exists.
+        let tiles = tiles_from(&db, 2);
+        assert_eq!(tiles.iter().flatten().count(), crate::storage::topsites_db::DEFAULT_PINS.len() + 1);
+        assert!(tiles[0].as_ref().unwrap().pinned);
+        assert_eq!(tiles[8].as_ref().unwrap().url, "https://mine.test/");
     }
 }

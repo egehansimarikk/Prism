@@ -17,8 +17,14 @@
     return value;
   }
   function send(msg) {
-    call("newtab/act", msg).then(apply, function (e) { notice(e.message); refresh(); });
+    call("newtab/act", msg).then(function (data) {
+      apply(data);
+      // Other open New Tab pages show the change at once, not when next focused.
+      if (channel) channel.postMessage("changed");
+    }, function (e) { notice(e.message); refresh(); });
   }
+  var channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("prism-newtab") : null;
+  if (channel) channel.onmessage = function () { if (!body.classList.contains("dialog-open")) refresh(); };
   var noticeTimer = 0;
   function notice(text) {
     var bar = $("notice");

@@ -160,6 +160,16 @@ fn post_body(request: &Request) -> Vec<u8> {
     out
 }
 
+/// Whether an API call may be answered. The token is the credential: it is random per
+/// process and only appears in the pages this scheme serves, so a web page cannot know it.
+/// The frame's address is a second check, but CEF reports it as empty until the
+/// navigation commits, and a page's first `fetch` can run before that. Empty is
+/// therefore accepted; any other address must be a `prism://` page.
+fn trusted_caller(frame_url: Option<&str>, sent_token: &str, token: &str) -> bool {
+    let frame_ok = frame_url.is_none_or(|url| url.is_empty() || url.starts_with("prism://"));
+    frame_ok && !token.is_empty() && sent_token == token
+}
+
 wrap_scheme_handler_factory! {
     struct Factory;
 
@@ -177,7 +187,8 @@ wrap_scheme_handler_factory! {
                 return Some(respond_later(move || crate::extensions::bridge::answer(&origin, &path, &body)));
             }
             if let Some(call) = path.strip_prefix("api/") {
-                let trusted = frame.is_some_and(|f| text(f.url()).starts_with("prism://")) && header("X-Prism-Token") == services::get().token;
+                let frame_url = frame.map(|f| text(f.url()));
+                let trusted = trusted_caller(frame_url.as_deref(), &header("X-Prism-Token"), &services::get().token);
                 if !trusted {
                     return Some(respond(Response::error(403, "not allowed")));
                 }
@@ -198,6 +209,17 @@ pub fn register() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_callers_need_the_token_and_no_foreign_frame() {
+        assert!(trusted_caller(Some("prism://newtab/"), "abc", "abc"));
+        assert!(trusted_caller(Some(""), "abc", "abc"), "the frame address is empty before commit");
+        assert!(trusted_caller(None, "abc", "abc"));
+        assert!(!trusted_caller(Some("https://evil.test/"), "abc", "abc"));
+        assert!(!trusted_caller(Some("prism://newtab/"), "", "abc"));
+        assert!(!trusted_caller(Some("prism://newtab/"), "abd", "abc"));
+        assert!(!trusted_caller(Some("prism://newtab/"), "", ""));
+    }
 
     #[test]
     fn prism_addresses_are_split() {

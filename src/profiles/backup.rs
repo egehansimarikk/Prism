@@ -103,12 +103,24 @@ pub fn export(profile: &Profile, dir: &Path, db: &Database, vault: &Vault, passw
     add("logins.json", &serde_json::to_vec(&vault.export(db)?)?)?;
     let mut files = Vec::new();
     collect(&dir.join("userscripts"), "userscripts", &mut files)?;
-    collect(&dir.join("wallpaper"), "wallpaper", &mut files)?;
+    collect(&dir.join("wallpaper"), "wallpaper", &mut files)?; // the layout before 0.3
+    for ext in ["png", "jpg", "webp"] {
+        let name = format!("wallpaper.{ext}");
+        if dir.join(&name).is_file() {
+            files.push((name.clone(), dir.join(name)));
+        }
+    }
     for (name, path) in files {
         add(&name, &std::fs::read(path)?)?;
     }
     let plain = zip.finish()?.into_inner();
     write_atomic(target, &seal(password, &plain)?)
+}
+
+/// `wallpaper.<png|jpg|webp>` at the top of the profile.
+fn is_wallpaper_file(path: &Path) -> bool {
+    path.components().count() == 1 && path.file_stem().is_some_and(|s| s == "wallpaper")
+        && path.extension().is_some_and(|e| ["png", "jpg", "webp"].iter().any(|x| e == *x))
 }
 
 fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, std::path::PathBuf)>) -> Result<()> {
@@ -150,7 +162,7 @@ pub fn import(profiles: &Profiles, password: &str, file: &[u8]) -> Result<Profil
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index)?;
             let Some(path) = entry.enclosed_name() else { continue };
-            if !entry.is_file() || !(path.starts_with("userscripts") || path.starts_with("wallpaper")) {
+            if !entry.is_file() || !(path.starts_with("userscripts") || path.starts_with("wallpaper") || is_wallpaper_file(&path)) {
                 continue;
             }
             let target = dir.join(path);

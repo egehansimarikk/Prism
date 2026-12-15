@@ -20,6 +20,20 @@ CREATE TABLE IF NOT EXISTS newtab_hidden (
 );
 "#;
 
+/// Shortcuts a new profile starts with: `(url, title)`, in slot order.
+pub const DEFAULT_PINS: [(&str, &str); 8] = [
+    ("https://www.google.com/", "Google"),
+    ("https://www.youtube.com/", "YouTube"),
+    ("https://en.wikipedia.org/", "Wikipedia"),
+    ("https://github.com/", "GitHub"),
+    ("https://www.reddit.com/", "Reddit"),
+    ("https://www.amazon.com/", "Amazon"),
+    ("https://www.bbc.com/", "BBC"),
+    ("https://www.openstreetmap.org/", "OpenStreetMap"),
+];
+
+const SEEDED_KEY: &str = "newtab_pins_seeded";
+
 /// Number of grid slots a pin can occupy (two rows of eight).
 pub const MAX_SLOTS: usize = 16;
 
@@ -68,6 +82,27 @@ impl Database {
             self.unhide_host(&host)?;
         }
         Ok(())
+    }
+
+    /// Pin [`DEFAULT_PINS`] once per profile, and only into slots that are free, so a
+    /// profile that already has shortcuts keeps them. The mark is kept even if the
+    /// user later removes every tile, so they do not come back.
+    pub fn seed_default_pins(&self) -> Result<bool> {
+        if self.setting(SEEDED_KEY)?.is_some() {
+            return Ok(false);
+        }
+        let taken: Vec<usize> = self.pins()?.iter().map(|p| p.slot).collect();
+        let hidden = self.hidden_hosts()?;
+        let mut slots = (0..MAX_SLOTS).filter(|s| !taken.contains(s));
+        for (url, title) in DEFAULT_PINS {
+            if site_host(url).is_some_and(|h| hidden.contains(&h)) {
+                continue;
+            }
+            let Some(slot) = slots.next() else { break };
+            self.set_pin(slot, url, title)?;
+        }
+        self.set_setting(SEEDED_KEY, "1")?;
+        Ok(true)
     }
 
     pub fn unpin(&self, slot: usize) -> Result<()> {
@@ -137,6 +172,34 @@ mod tests {
         db.unpin(0).unwrap();
         assert_eq!(db.pins().unwrap().iter().map(|p| p.slot).collect::<Vec<_>>(), [5]);
         assert!(db.set_pin(16, "https://x.test/", "").is_err());
+    }
+
+    #[test]
+    fn a_new_profile_is_seeded_once() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.seed_default_pins().unwrap());
+        let pins = db.pins().unwrap();
+        assert_eq!(pins.len(), DEFAULT_PINS.len());
+        assert_eq!(pins[0].url, DEFAULT_PINS[0].0);
+        assert!(pins.iter().all(|p| site_host(&p.url).is_some() && !p.title.is_empty()));
+        // Removing a tile (or all of them) does not bring the defaults back.
+        for pin in &pins {
+            db.unpin(pin.slot).unwrap();
+        }
+        assert!(!db.seed_default_pins().unwrap());
+        assert!(db.pins().unwrap().is_empty());
+    }
+
+    #[test]
+    fn seeding_keeps_existing_pins_and_hidden_hosts() {
+        let db = Database::open_in_memory().unwrap();
+        db.set_pin(0, "https://mine.test/", "Mine").unwrap();
+        db.hide_host("github.com").unwrap();
+        db.seed_default_pins().unwrap();
+        let pins = db.pins().unwrap();
+        assert_eq!(pins[0].url, "https://mine.test/");
+        assert!(pins.iter().all(|p| !p.url.contains("github.com")));
+        assert_eq!(pins.len(), DEFAULT_PINS.len(), "one default was skipped, so the list is one shorter plus the user's own");
     }
 
     #[test]
