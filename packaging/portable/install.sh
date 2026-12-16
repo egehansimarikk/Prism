@@ -48,8 +48,8 @@ case $prefix in
 esac
 
 if [[ -z $dest ]]; then
-    command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
-    command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || true
+    if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$prefix/share/applications" || true; fi
+    if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || true; fi
     case :$PATH: in
         *":$prefix/bin:"*) ;;
         *) echo "Note: $prefix/bin is not on your PATH; launch Prism from your app menu or run $prefix/bin/prism" ;;

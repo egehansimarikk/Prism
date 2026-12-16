@@ -23,6 +23,6 @@ rm -f "$prefix/bin/prism" "$prefix/share/applications/prism.desktop" "$prefix/sh
 for size in 32 48 64 128 256 512; do
     rm -f "$prefix/share/icons/hicolor/${size}x${size}/apps/prism.png"
 done
-command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
-command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || true
+if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$prefix/share/applications" || true; fi
+if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || true; fi
 echo "Done."

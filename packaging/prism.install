@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# pacman sources this file; it is never run directly, so it has no shebang.
 post_install() {
     gtk-update-icon-cache -q -t -f usr/share/icons/hicolor || true
     update-desktop-database -q usr/share/applications 2>/dev/null || true

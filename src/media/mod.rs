@@ -438,6 +438,12 @@ impl Player {
     }
 }
 
+/// The session bus for tests that need a real one; `None` on headless machines, where they skip.
+#[cfg(test)]
+pub(crate) async fn test_session_bus() -> Option<zbus::Connection> {
+    zbus::Connection::session().await.inspect_err(|err| eprintln!("skipped: no D-Bus session bus ({err})")).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,6 +494,7 @@ mod tests {
     /// Starts the real server on the session bus and reads the player back like a desktop would.
     #[tokio::test(flavor = "multi_thread")]
     async fn serves_player_state_on_the_session_bus() {
+        let Some(client) = test_session_bus().await else { return };
         let media: &'static Media = Box::leak(Box::default());
         tokio::spawn(async move {
             if let Err(err) = media.serve().await {
@@ -495,7 +502,6 @@ mod tests {
             }
         });
         let name = format!("org.mpris.MediaPlayer2.prism.instance{}", std::process::id());
-        let client = zbus::Connection::session().await.expect("session bus");
         let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
         let bus_name: zbus::names::BusName = name.as_str().try_into().unwrap();
         let mut registered = false;

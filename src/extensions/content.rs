@@ -160,6 +160,7 @@ mod tests {
     /// `PlaybackStatus = "Playing"` on the session bus.
     #[tokio::test(flavor = "multi_thread")]
     async fn playing_message_reaches_the_session_bus() {
+        let Some(client) = crate::media::test_session_bus().await else { return };
         let media: &'static crate::media::Media = Box::leak(Box::default());
         tokio::spawn(async move {
             if let Err(err) = media.serve_as(&format!("org.mpris.MediaPlayer2.prism.instance{}.content", std::process::id())).await {
@@ -167,7 +168,6 @@ mod tests {
             }
         });
         let name = format!("org.mpris.MediaPlayer2.prism.instance{}.content", std::process::id());
-        let client = zbus::Connection::session().await.expect("session bus");
         let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
         let bus_name: zbus::names::BusName = name.as_str().try_into().unwrap();
         for _ in 0..50 {
