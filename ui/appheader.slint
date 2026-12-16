@@ -1,5 +1,5 @@
 // The header of an installed app's window, in place of tabs and toolbar.
-import { Theme, Icons, Icon, IconButton, LinearProgress } from "theme.slint";
+import { Theme, Icons, Icon, IconButton, ReloadButton, LinearProgress, Motion } from "theme.slint";
 import { Shell, Popover } from "state.slint";
 
 export component AppHeader inherits Rectangle {
@@ -19,7 +19,7 @@ export component AppHeader inherits Rectangle {
         Rectangle { width: 4px; }
         IconButton { y: root.top; size: 36px; icon: Icons.back; tooltip: "Back (Alt+←)"; enabled: Shell.can-back; clicked => { Shell.command("back"); } }
         IconButton { y: root.top; size: 36px; icon: Icons.forward; tooltip: "Forward (Alt+→)"; enabled: Shell.can-forward; clicked => { Shell.command("forward"); } }
-        IconButton { y: root.top; size: 36px; icon: Shell.loading ? Icons.close : Icons.reload; tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)"; clicked => { Shell.command(Shell.loading ? "stop" : "reload"); } }
+        ReloadButton { y: root.top; size: 36px; loading: Shell.loading; tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)"; clicked => { Shell.command(Shell.loading ? "stop" : "reload"); } }
         // Which site is really shown, and how it is connected.
         Rectangle {
             y: (parent.height - self.height) / 2;
@@ -27,6 +27,7 @@ export component AppHeader inherits Rectangle {
             horizontal-stretch: 0;
             border-radius: 15px;
             background: origin-ta.has-hover || Shell.popover == Popover.site ? Theme.surface-container-highest : Theme.surface-container-high;
+            animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: "Site information and permissions";
             accessible-action-default => { Shell.command("site-info"); }
@@ -48,7 +49,8 @@ export component AppHeader inherits Rectangle {
             width: Shell.blocked > 0 ? count.preferred-width + 40px : 36px;
             height: 32px;
             border-radius: 16px;
-            background: shield-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: Theme.on-surface.with-alpha(shield-ta.has-hover ? 0.08 : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: "Blocking: " + Shell.blocked + " on this page";
             accessible-action-default => { Shell.command("site-info"); }
@@ -57,7 +59,7 @@ export component AppHeader inherits Rectangle {
             shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
         }
         IconButton { y: root.top; size: 36px; icon: Icons.open-external; tooltip: "Open in Prism"; clicked => { Shell.command("open-in-browser"); } }
-        IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; clicked => { Shell.command("menu"); } }
+        IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; icon-rotation: self.selected ? 90deg : 0deg; animate icon-rotation { duration: Motion.spring; easing: Motion.springy; } clicked => { Shell.command("menu"); } }
     }
     if Shell.loading: LinearProgress { x: 0; y: parent.height - 2px; width: parent.width; height: 2px; progress: Shell.progress; }
 }

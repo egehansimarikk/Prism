@@ -1,4 +1,4 @@
-import { Theme, Icons, Icon, IconButton, LinearProgress } from "theme.slint";
+import { Theme, Icons, Icon, IconButton, ReloadButton, LinearProgress, Motion } from "theme.slint";
 import { Shell, Popover, ExtensionButton } from "state.slint";
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
@@ -16,7 +16,7 @@ component Omnibox inherits Rectangle {
     border-width: input.has-focus ? 2px : 0px;
     border-color: Theme.primary;
     clip: true;
-    animate background, border-width { duration: Theme.motion-short; }
+    animate background, border-width { duration: Motion.fast; easing: ease-out; }
 
     pill-ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -33,14 +33,21 @@ component Omnibox inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 border-radius: 18px;
-                background: Shell.popover == Popover.site ? Theme.secondary-container : site-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+                background: Shell.popover == Popover.site ? Theme.secondary-container : Theme.on-surface.with-alpha(site-ta.has-hover ? 0.08 : 0);
+                animate background { duration: Motion.fast; easing: ease-out; }
                 accessible-role: button;
                 accessible-label: "Site information and permissions";
                 accessible-action-default => { Shell.command("site-info"); }
-                Icon {
-                    size: 18px;
-                    icon: Shell.secure ? Icons.lock : Shell.insecure ? Icons.warning : Shell.web ? Icons.info : Icons.search;
-                    tint: Shell.secure ? Theme.success : Shell.insecure ? Theme.error : Theme.on-surface-variant;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    transform-scale: site-ta.pressed ? 0.9 : 1;
+                    animate transform-scale { duration: Motion.fast; easing: ease-out; }
+                    Icon {
+                        size: 18px;
+                        icon: Shell.secure ? Icons.lock : Shell.insecure ? Icons.warning : Shell.web ? Icons.info : Icons.search;
+                        tint: Shell.secure ? Theme.success : Shell.insecure ? Theme.error : Theme.on-surface-variant;
+                    }
                 }
                 site-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
             }
@@ -124,25 +131,35 @@ component Omnibox inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: Shell.blocked > 0 ? count.preferred-width + 40px : 36px;
                 height: 32px;
-                border-radius: 16px;
-                background: shield-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
                 accessible-role: button;
                 accessible-label: "Blocking: " + Shell.blocked + " on this page";
                 accessible-action-default => { Shell.command("site-info"); }
-                Icon { x: 9px; size: 18px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface.with-alpha(0.38); }
-                count := Text {
-                    x: 31px;
-                    height: parent.height;
-                    visible: Shell.blocked > 0;
-                    text: Shell.blocked;
-                    vertical-alignment: center;
-                    font-size: Theme.label-md;
-                    font-weight: 600;
-                    color: Theme.on-surface-variant;
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    border-radius: 16px;
+                    background: Theme.on-surface.with-alpha(shield-ta.has-hover ? 0.08 : 0);
+                    transform-scale: shield-ta.pressed ? 0.92 : 1;
+                    animate background, transform-scale { duration: Motion.fast; easing: ease-out; }
+                    Icon { x: 9px; size: 18px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface.with-alpha(0.38); }
+                    count := Text {
+                        x: 31px;
+                        height: parent.height;
+                        visible: Shell.blocked > 0;
+                        text: Shell.blocked;
+                        vertical-alignment: center;
+                        font-size: Theme.label-md;
+                        font-weight: 600;
+                        color: Theme.on-surface-variant;
+                    }
                 }
                 shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
             }
             if Shell.web: IconButton {
+                // Peaks halfway between the two states: the star pops either way.
+                private property <float> pop: Shell.bookmarked ? 1 : 0;
+                animate pop { duration: 320ms; easing: Motion.springy; }
+                icon-scale: 1 + 1.4 * self.pop * (1 - self.pop);
                 y: 4px;
                 size: 36px;
                 icon: Shell.bookmarked ? Icons.star : Icons.star-outline;
@@ -165,7 +182,8 @@ component ExtensionIcon inherits Rectangle {
     width: 36px;
     height: 36px;
     border-radius: 18px;
-    background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+    background: Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: extension.name;
     accessible-action-default => { Shell.item("extension", root.extension.id); }
@@ -206,7 +224,7 @@ export component Toolbar inherits Rectangle {
         spacing: 2px;
         IconButton { y: root.top; icon: Icons.back; tooltip: "Back (Alt+←)"; enabled: Shell.can-back; clicked => { Shell.command("back"); } }
         IconButton { y: root.top; icon: Icons.forward; tooltip: "Forward (Alt+→)"; enabled: Shell.can-forward; clicked => { Shell.command("forward"); } }
-        IconButton { y: root.top; icon: Shell.loading ? Icons.close : Icons.reload; tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)"; clicked => { Shell.command(Shell.loading ? "stop" : "reload"); } }
+        ReloadButton { y: root.top; loading: Shell.loading; tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)"; clicked => { Shell.command(Shell.loading ? "stop" : "reload"); } }
         if Shell.home-button: IconButton { y: root.top; icon: Icons.home; tooltip: "Home"; clicked => { Shell.command("home"); } }
         Rectangle { width: 4px; }
         omnibox := Omnibox { y: (root.height - self.height) / 2; horizontal-stretch: 1; }
@@ -232,10 +250,23 @@ export component Toolbar inherits Rectangle {
                 size: 30px;
                 glyph-size: 16px;
                 ring: profile-ta.has-hover || Shell.popover == Popover.profiles;
+                transform-scale: profile-ta.pressed ? 0.92 : 1;
+                animate transform-scale { duration: Motion.fast; easing: ease-out; }
             }
             profile-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("profiles"); } }
         }
-        IconButton { y: root.top; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; badge: Shell.update != ""; badge-color: Theme.primary; clicked => { Shell.command("menu"); } }
+        IconButton {
+            y: root.top;
+            icon: Icons.more;
+            tooltip: "Menu";
+            selected: Shell.popover == Popover.menu;
+            // The dots lie down while their menu is open.
+            icon-rotation: self.selected ? 90deg : 0deg;
+            animate icon-rotation { duration: Motion.spring; easing: Motion.springy; }
+            badge: Shell.update != "";
+            badge-color: Theme.primary;
+            clicked => { Shell.command("menu"); }
+        }
     }
 }
 
@@ -253,7 +284,8 @@ export component BookmarksBar inherits Rectangle {
             min-width: 40px;
             max-width: 190px;
             border-radius: 15px;
-            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: link.title;
             accessible-action-default => { Shell.navigate(link.url); }
@@ -322,7 +354,8 @@ export component FindBar inherits Rectangle {
         Rectangle {
             width: 40px;
             border-radius: 20px;
-            background: Shell.find-case ? Theme.secondary-container : case-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: Shell.find-case ? Theme.secondary-container : Theme.on-surface.with-alpha(case-ta.has-hover ? 0.08 : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: "Match case";
             accessible-checkable: true;
@@ -334,4 +367,6 @@ export component FindBar inherits Rectangle {
         IconButton { icon: Icons.down; tooltip: "Next (Enter)"; enabled: Shell.find-total > 0; clicked => { Shell.command("find-next"); } }
         IconButton { icon: Icons.close; tooltip: "Close (Esc)"; clicked => { Shell.command("find-close"); } }
     }
+    // Fading out: nothing in it reacts any more.
+    if !Shell.find-open: TouchArea { }
 }

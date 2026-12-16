@@ -1,7 +1,7 @@
 // Prism's window: chrome on top, pages below, everything else above them.
 
 import { Palette } from "std-widgets.slint";
-import { Theme, Icons } from "theme.slint";
+import { Theme, Icons, Motion } from "theme.slint";
 import { Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer } from "state.slint";
 import { TabStrip, TabSidebar } from "tabs.slint";
 import { Toolbar, BookmarksBar, FindBar } from "toolbar.slint";
@@ -67,7 +67,15 @@ export component AppWindow inherits Window {
         if Shell.vertical && !Shell.fullscreen && !Shell.app-mode: TabSidebar { }
         pages := PageArea { horizontal-stretch: 1; }
     }
-    find := FindBar { visible: Shell.find-open; x: parent.width - self.width - 24px; y: bar.height + 8px; }
+    private property <float> find-t: Shell.find-open ? 1 : 0;
+    animate find-t { duration: Shell.find-open ? Motion.medium : Motion.exit; easing: Motion.decelerate; }
+    // Slides down out of the toolbar.
+    find := FindBar {
+        visible: root.find-t > 0 || Shell.find-open;
+        opacity: root.find-t;
+        x: parent.width - self.width - 24px;
+        y: bar.height + 8px + (root.find-t - 1) * 12px;
+    }
     Notices { width: parent.width; height: parent.height; top-right: bar.height; }
     Popovers {
         width: parent.width;

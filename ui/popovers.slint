@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog } from "theme.slint";
+import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog, Motion, Presence } from "theme.slint";
 import { Shell, Popover, MenuRow, PermissionRow } from "state.slint";
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
@@ -9,14 +9,17 @@ component Row inherits Rectangle {
     in property <MenuRow> entry;
     callback chosen();
     height: entry.separator ? 9px : 38px;
-    background: ta.has-hover && entry.enabled ? Theme.on-surface.with-alpha(0.08) : transparent;
+    background: Theme.on-surface.with-alpha(ta.has-hover && entry.enabled ? Theme.hover-opacity : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
+    private property <length> nudge: ta.has-hover && entry.enabled ? 2px : 0px;
+    animate nudge { duration: Motion.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: entry.text;
     accessible-action-default => { root.chosen(); }
     if root.entry.separator: Divider { y: 4px; }
     if !root.entry.separator: HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 16px;
+        padding-left: 14px + root.nudge;
+        padding-right: 16px - root.nudge;
         spacing: 12px;
         Icon { y: (parent.height - self.height) / 2; icon: root.entry.checked ? Icons.check : root.entry.icon; size: 18px; opacity: root.entry.enabled ? 1 : 0.4; }
         Text {
@@ -66,7 +69,8 @@ component Downloads inherits Sheet {
         if Shell.downloads.length == 0: Text { height: 60px; text: "Nothing downloaded yet"; horizontal-alignment: center; vertical-alignment: center; color: Theme.on-surface-variant; }
         for row in Shell.downloads: Rectangle {
             height: 62px;
-            background: ta.has-hover ? Theme.on-surface.with-alpha(0.06) : transparent;
+            background: Theme.on-surface.with-alpha(ta.has-hover ? 0.06 : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
             ta := TouchArea { enabled: row.state == "completed"; mouse-cursor: self.enabled ? pointer : default; clicked => { Shell.item("download-open", row.id); } }
             HorizontalLayout {
                 padding-left: 16px;
@@ -100,7 +104,8 @@ component Permission inherits HorizontalLayout {
         height: 30px;
         width: 64px;
         border-radius: 15px;
-        background: root.entry.value == i ? (i == 2 ? Theme.error-container : Theme.secondary-container) : ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+        background: root.entry.value == i ? (i == 2 ? Theme.error-container : Theme.secondary-container) : Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
+        animate background { duration: Motion.fast; easing: ease-out; }
         accessible-role: radio-button;
         accessible-label: root.entry.label + ": " + label;
         accessible-checked: root.entry.value == i;
@@ -189,13 +194,16 @@ component Profiles inherits Sheet {
         Heading { text: "Profiles"; }
         for row in Shell.profiles: Rectangle {
             height: 48px;
-            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: Theme.on-surface.with-alpha(ta.has-hover ? Theme.hover-opacity : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
+            private property <length> nudge: ta.has-hover ? 2px : 0px;
+            animate nudge { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: row.name;
             accessible-action-default => { Shell.item("profile", row.id); }
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+                padding-left: 16px + parent.nudge;
+                padding-right: 16px - parent.nudge;
                 spacing: 12px;
                 Avatar { y: 8px; entry: row; size: 32px; glyph-size: 17px; }
                 Text { text: row.name; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: Theme.on-surface; }
@@ -216,13 +224,16 @@ component Logins inherits Sheet {
         padding-bottom: 6px;
         for row in Shell.accounts: Rectangle {
             height: 50px;
-            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: Theme.on-surface.with-alpha(ta.has-hover ? Theme.hover-opacity : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
+            private property <length> nudge: ta.has-hover ? 2px : 0px;
+            animate nudge { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: "Fill in " + row.username;
             accessible-action-default => { Shell.item("fill", row.id); }
             HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
+                padding-left: 14px + parent.nudge;
+                padding-right: 14px - parent.nudge;
                 spacing: 12px;
                 Icon { y: 15px; icon: Icons.key; }
                 VerticalLayout {
@@ -246,11 +257,14 @@ component ExtensionList inherits Sheet {
         Heading { text: "Extensions"; action: "Manage"; clicked => { Shell.command("open-extensions"); } }
         for row in Shell.extensions: Rectangle {
             height: 44px;
-            background: ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: Theme.on-surface.with-alpha(ta.has-hover ? Theme.hover-opacity : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
+            private property <length> nudge: ta.has-hover ? 2px : 0px;
+            animate nudge { duration: Motion.fast; easing: ease-out; }
             ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.item("extension", row.id); } }
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 6px;
+                padding-left: 16px + parent.nudge;
+                padding-right: 6px - parent.nudge;
                 spacing: 12px;
                 SiteIcon { y: 13px; icon: row.icon; has-icon: row.has-icon; initial: row.initial; }
                 Text { text: row.name; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; min-width: 0px; color: Theme.on-surface; }
@@ -277,7 +291,9 @@ component GroupEditor inherits Sheet {
                 border-color: Theme.on-surface;
                 accessible-role: button;
                 accessible-label: "Colour " + (i + 1);
-                TouchArea { mouse-cursor: pointer; clicked => { Shell.item("group-color", i); } }
+                transform-scale: dot.pressed ? 0.9 : dot.has-hover ? 1.12 : 1;
+                animate transform-scale, border-width { duration: Motion.fast; easing: ease-out; }
+                dot := TouchArea { mouse-cursor: pointer; clicked => { Shell.item("group-color", i); } }
             }
         }
         Divider { }
@@ -331,7 +347,8 @@ component Suggestions inherits Sheet {
         padding-bottom: 6px;
         for row[i] in Shell.suggestions: Rectangle {
             height: 42px;
-            background: i == Shell.suggestion ? Theme.secondary-container : ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            background: i == Shell.suggestion ? Theme.secondary-container : Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
             HorizontalLayout {
                 padding-left: 18px;
                 padding-right: 16px;
@@ -359,27 +376,141 @@ export component Popovers inherits Rectangle {
     if Shell.popover != Popover.none && Shell.popover != Popover.suggestions && Shell.popover != Popover.logins: TouchArea {
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
     }
-    if Shell.popover == Popover.suggestions && Shell.suggestions.length > 0: Suggestions { x: root.omnibox-x; y: root.bar + 2px; width: root.omnibox-width; height: self.preferred-height; }
-    if Shell.popover == Popover.downloads: Downloads { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
-    if Shell.popover == Popover.menu: MenuList { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; rows: Shell.menu; chosen(id) => { Shell.command(id); } }
-    if Shell.popover == Popover.site: SitePanel { x: root.omnibox-x; y: root.bar; height: self.preferred-height; }
-    if Shell.popover == Popover.media: MediaHub { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
-    if Shell.popover == Popover.profiles: Profiles { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
-    if Shell.popover == Popover.context: MenuList {
+    // Each popover grows out of the corner nearest its trigger.
+    suggestions := Presence { open: Shell.popover == Popover.suggestions && Shell.suggestions.length > 0; leave: 0ms; }
+    if suggestions.live: Suggestions {
+        leaving: !suggestions.open;
+        opacity: suggestions.t;
+        transform-scale: suggestions.scale;
+        transform-origin: { x: self.width / 2, y: 0px };
+        x: root.omnibox-x;
+        y: root.bar + 2px + suggestions.lift;
+        width: root.omnibox-width;
+        height: self.preferred-height;
+    }
+    downloads := Presence { open: Shell.popover == Popover.downloads; }
+    if downloads.live: Downloads {
+        leaving: !downloads.open;
+        opacity: downloads.t;
+        transform-scale: downloads.scale;
+        transform-origin: { x: self.width, y: 0px };
+        x: root.right-edge - self.width;
+        y: root.bar + downloads.lift;
+        height: self.preferred-height;
+    }
+    menu := Presence { open: Shell.popover == Popover.menu; }
+    if menu.live: MenuList {
+        leaving: !menu.open;
+        opacity: menu.t;
+        transform-scale: menu.scale;
+        transform-origin: { x: self.width, y: 0px };
+        x: root.right-edge - self.width;
+        y: root.bar + menu.lift;
+        height: self.preferred-height;
+        rows: Shell.menu;
+        chosen(id) => { Shell.command(id); }
+    }
+    site := Presence { open: Shell.popover == Popover.site; }
+    if site.live: SitePanel {
+        leaving: !site.open;
+        opacity: site.t;
+        transform-scale: site.scale;
+        transform-origin: { x: 0px, y: 0px };
+        x: root.omnibox-x;
+        y: root.bar + site.lift;
+        height: self.preferred-height;
+    }
+    media := Presence { open: Shell.popover == Popover.media; }
+    if media.live: MediaHub {
+        leaving: !media.open;
+        opacity: media.t;
+        transform-scale: media.scale;
+        transform-origin: { x: self.width, y: 0px };
+        x: root.right-edge - self.width;
+        y: root.bar + media.lift;
+        height: self.preferred-height;
+    }
+    profiles := Presence { open: Shell.popover == Popover.profiles; }
+    if profiles.live: Profiles {
+        leaving: !profiles.open;
+        opacity: profiles.t;
+        transform-scale: profiles.scale;
+        transform-origin: { x: self.width, y: 0px };
+        x: root.right-edge - self.width;
+        y: root.bar + profiles.lift;
+        height: self.preferred-height;
+    }
+    context := Presence { open: Shell.popover == Popover.context; }
+    if context.live: MenuList {
+        leaving: !context.open;
+        opacity: context.t;
+        transform-scale: context.scale;
+        transform-origin: { x: 0px, y: 0px };
         x: root.left-of(Shell.anchor-x, self.width);
-        y: root.top-of(Shell.anchor-y, self.preferred-height);
+        y: root.top-of(Shell.anchor-y, self.preferred-height) + context.lift;
         height: self.preferred-height;
         rows: Shell.context;
         chosen(id) => { Shell.item("context", id); }
     }
-    if Shell.popover == Popover.logins: Logins { x: root.left-of(Shell.anchor-x, self.width); y: root.top-of(Shell.anchor-y, self.preferred-height); height: self.preferred-height; }
-    if Shell.popover == Popover.extensions: ExtensionList { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
-    if Shell.popover == Popover.group: GroupEditor { x: root.left-of(Shell.anchor-x, self.width); y: root.top-of(Shell.anchor-y, self.preferred-height); height: self.preferred-height; }
-    if Shell.popover == Popover.capture: Capture { x: root.right-edge - self.width; y: root.bar; height: self.preferred-height; }
-    if Shell.popover == Popover.print: PrintPanel { x: (root.width - self.width) / 2; y: root.bar + 20px; height: self.preferred-height; }
-    if Shell.popover == Popover.extension: Sheet {
+    logins := Presence { open: Shell.popover == Popover.logins; }
+    if logins.live: Logins {
+        leaving: !logins.open;
+        opacity: logins.t;
+        transform-scale: logins.scale;
+        transform-origin: { x: 0px, y: 0px };
+        x: root.left-of(Shell.anchor-x, self.width);
+        y: root.top-of(Shell.anchor-y, self.preferred-height) + logins.lift;
+        height: self.preferred-height;
+    }
+    extensions := Presence { open: Shell.popover == Popover.extensions; }
+    if extensions.live: ExtensionList {
+        leaving: !extensions.open;
+        opacity: extensions.t;
+        transform-scale: extensions.scale;
+        transform-origin: { x: self.width, y: 0px };
         x: root.right-edge - self.width;
-        y: root.bar;
+        y: root.bar + extensions.lift;
+        height: self.preferred-height;
+    }
+    group := Presence { open: Shell.popover == Popover.group; }
+    if group.live: GroupEditor {
+        leaving: !group.open;
+        opacity: group.t;
+        transform-scale: group.scale;
+        transform-origin: { x: 0px, y: 0px };
+        x: root.left-of(Shell.anchor-x, self.width);
+        y: root.top-of(Shell.anchor-y, self.preferred-height) + group.lift;
+        height: self.preferred-height;
+    }
+    capture := Presence { open: Shell.popover == Popover.capture; }
+    if capture.live: Capture {
+        leaving: !capture.open;
+        opacity: capture.t;
+        transform-scale: capture.scale;
+        transform-origin: { x: self.width, y: 0px };
+        x: root.right-edge - self.width;
+        y: root.bar + capture.lift;
+        height: self.preferred-height;
+    }
+    print := Presence { open: Shell.popover == Popover.print; }
+    if print.live: PrintPanel {
+        leaving: !print.open;
+        opacity: print.t;
+        transform-scale: print.scale;
+        transform-origin: { x: self.width / 2, y: 0px };
+        x: (root.width - self.width) / 2;
+        y: root.bar + 20px + print.lift;
+        height: self.preferred-height;
+    }
+    // The extension page is destroyed as it closes, so this one only animates in.
+    popup := Presence { open: Shell.popover == Popover.extension; leave: 0ms; }
+    if popup.live: Sheet {
+        leaving: !popup.open;
+        opacity: popup.t;
+        transform-scale: popup.scale;
+        transform-origin: { x: self.width, y: 0px };
+        x: root.right-edge - self.width;
+        y: root.bar + popup.lift;
         width: Shell.extension-width;
         height: min(Shell.extension-height, root.height - root.bar - 12px);
         WebSurface { width: parent.width; height: parent.height; surface: 2; cursor: default; }
@@ -427,7 +558,12 @@ export component PromptDialog inherits Dialog {
 // Bottom-left: the address under the pointer. Bottom-centre: messages.
 export component Notices inherits Rectangle {
     in property <length> top-right;
-    if Shell.status != "": Rectangle {
+    status-in := Presence { open: Shell.status != ""; leave: 0ms; }
+    tip-in := Presence { open: Shell.tooltip != ""; leave: 0ms; }
+    offer-in := Presence { open: Shell.offer-save; leave: 0ms; }
+    toast-in := Presence { open: Shell.toast != ""; leave: 0ms; }
+    if status-in.live: Rectangle {
+        opacity: status-in.t;
         x: 0px;
         y: parent.height - self.height;
         width: min(status.preferred-width + 20px, parent.width * 0.6);
@@ -436,7 +572,8 @@ export component Notices inherits Rectangle {
         background: Theme.surface-container-high;
         status := Text { x: 10px; width: parent.width - 20px; height: parent.height; text: Shell.status; overflow: elide; vertical-alignment: center; font-size: Theme.label-md; color: Theme.on-surface-variant; }
     }
-    if Shell.tooltip != "": Rectangle {
+    if tip-in.live: Rectangle {
+        opacity: tip-in.t;
         x: clamp(Shell.tooltip-x, 4px, parent.width - self.width - 4px);
         y: clamp(Shell.tooltip-y + 20px, 4px, parent.height - self.height - 4px);
         width: min(tip.preferred-width + 16px, 420px);
@@ -445,9 +582,10 @@ export component Notices inherits Rectangle {
         background: Theme.surface-container-highest;
         tip := Text { x: 8px; y: 5px; width: min(self.preferred-width, 404px); text: Shell.tooltip; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface; }
     }
-    if Shell.offer-save: Sheet {
+    if offer-in.live: Sheet {
+        opacity: offer-in.t;
         x: parent.width - self.width - 16px;
-        y: root.top-right + 8px;
+        y: root.top-right + 8px + offer-in.lift;
         width: 380px;
         height: self.preferred-height;
         VerticalLayout {
@@ -464,8 +602,9 @@ export component Notices inherits Rectangle {
             }
         }
     }
-    if Shell.toast != "": Rectangle {
-        y: parent.height - self.height - 24px;
+    if toast-in.live: Rectangle {
+        opacity: toast-in.t;
+        y: parent.height - self.height - 24px - toast-in.lift;
         width: min(message.preferred-width + 24px, parent.width - 48px);
         height: max(48px, message.preferred-height);
         border-radius: Theme.shape-sm;

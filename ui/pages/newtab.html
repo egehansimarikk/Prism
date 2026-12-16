@@ -14,6 +14,8 @@
     /* Swatch previews follow the colour scheme, never the active theme. */
     --sw-a:var(--dpc); --sw-b:var(--dsc); --sw-base:#1d1b20;
     --ease:cubic-bezier(.2,0,0,1);
+    /* Motion tokens, the same as the window's (ui/theme.slint). */
+    --fast:110ms; --medium:180ms; --spring:220ms; --springy:cubic-bezier(.34,1.56,.64,1);
     --elev1:0 1px 2px rgba(0,0,0,.30), 0 1px 3px 1px rgba(0,0,0,.15);
     --elev2:0 1px 2px rgba(0,0,0,.30), 0 2px 6px 2px rgba(0,0,0,.15);
     --elev3:0 4px 8px 3px rgba(0,0,0,.15), 0 1px 3px rgba(0,0,0,.30);
@@ -134,10 +136,11 @@
   .cardbox { position:relative; width:64px; height:64px; }
   .card {
     display:grid; place-items:center; width:64px; height:64px; border-radius:16px; color:inherit; contain:layout style paint;
-    transition: transform .15s var(--ease), background-color .15s var(--ease);
+    transition: transform var(--spring) var(--springy), background-color var(--fast) ease-out;
   }
   .tile:hover .card, .card:focus-visible { background:var(--glass-hi); transform:translateY(-2px); }
   .card:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .tile:hover .card:active { transform:scale(.94); }
   /* A soft plate keeps dark monochrome icons (GitHub, ...) visible on dark glass. */
   .card img { width:32px; height:32px; padding:4px; box-sizing:content-box; object-fit:contain; border-radius:10px; background:rgba(255,255,255,.9); }
   .badge {
@@ -159,9 +162,10 @@
 
   #tilemenu { position:fixed; z-index:30; min-width:150px; padding:6px 0; border-radius:12px; box-shadow:var(--elev3); display:none;
     background:var(--sheet); }
-  #tilemenu.open { display:block; }
-  #tilemenu button { display:block; width:100%; padding:9px 16px; text-align:left; font-size:14px; color:var(--fg); }
-  #tilemenu button:hover, #tilemenu button:focus-visible { background:color-mix(in srgb, var(--fg) 10%, transparent); outline:none; }
+  #tilemenu.open { display:block; transform-origin:top left; transition:opacity var(--medium) var(--ease), transform var(--medium) var(--ease); }
+  @starting-style { #tilemenu.open { opacity:0; transform:translateY(-6px) scale(.95); } }
+  #tilemenu button { display:block; width:100%; padding:9px 16px; text-align:left; font-size:14px; color:var(--fg); transition:background-color var(--fast) ease-out, padding var(--fast) ease-out; }
+  #tilemenu button:hover, #tilemenu button:focus-visible { background:color-mix(in srgb, var(--fg) 10%, transparent); outline:none; padding:9px 14px 9px 18px; }
 
   /* Weather card, top right. */
   #weather { position:fixed; top:20px; right:20px; width:170px; padding:12px 14px; border-radius:16px; display:none; font-size:12px; contain:layout style paint; }
@@ -204,8 +208,10 @@
   .btn {
     position:relative; display:inline-flex; align-items:center; justify-content:center; gap:8px; height:40px;
     padding:0 20px; border-radius:20px; font-size:14px; font-weight:500; letter-spacing:.1px; overflow:hidden;
+    transition:transform var(--fast) ease-out;
   }
-  .btn::before { content:""; position:absolute; inset:0; background:currentColor; opacity:0; transition:opacity .12s; }
+  .btn:not(:disabled):active, .icon-btn:active, .seg button:active { transform:scale(.96); }
+  .btn::before { content:""; position:absolute; inset:0; background:currentColor; opacity:0; transition:opacity var(--fast) ease-out; }
   .btn:hover::before { opacity:.08; }
   .btn:active::before { opacity:.12; }
   .btn svg { width:18px; height:18px; fill:currentColor; flex:none; }
@@ -217,8 +223,9 @@
   /* Customize: a small round glass button, bottom-right */
   #customize {
     position:fixed; right:20px; bottom:20px; width:38px; height:38px; border-radius:50%; display:grid; place-items:center;
-    color:var(--fg); transition: background-color .15s var(--ease), opacity .2s var(--ease), transform .2s var(--ease);
+    color:var(--fg); transition: background-color var(--fast) ease-out, opacity var(--medium) var(--ease), transform var(--spring) var(--springy);
   }
+  #customize:active { transform:scale(.92); }
   #customize:hover { background:var(--glass-hi); }
   #customize svg { width:20px; height:20px; fill:currentColor; }
   body.sheet-open #customize { opacity:0; transform:scale(.92); pointer-events:none; }
@@ -238,8 +245,8 @@
   #sheet h2 { margin:0; font-size:22px; font-weight:400; }
   #sheet .content { overflow:auto; padding:4px 24px 24px; }
   #sheet h3 { margin:20px 0 12px; font-size:14px; font-weight:500; color:var(--muted); letter-spacing:.1px; }
-  .icon-btn { position:relative; width:40px; height:40px; border-radius:20px; display:grid; place-items:center; overflow:hidden; }
-  .icon-btn::before { content:""; position:absolute; inset:0; background:currentColor; opacity:0; transition:opacity .12s; }
+  .icon-btn { position:relative; width:40px; height:40px; border-radius:20px; display:grid; place-items:center; overflow:hidden; transition:transform var(--fast) ease-out; }
+  .icon-btn::before { content:""; position:absolute; inset:0; background:currentColor; opacity:0; transition:opacity var(--fast) ease-out; }
   .icon-btn:hover::before { opacity:.08; }
   .icon-btn svg { width:24px; height:24px; fill:currentColor; }
 
@@ -248,10 +255,11 @@
   .swatch[hidden] { display:none; }
   .chip {
     position:relative; width:64px; height:64px; border-radius:20px; box-shadow:inset 0 0 0 1px rgba(127,127,127,.35);
-    display:grid; place-items:center; transition:border-radius .2s var(--ease), box-shadow .2s var(--ease);
+    display:grid; place-items:center; transition:border-radius var(--medium) var(--ease), box-shadow var(--medium) var(--ease), transform var(--spring) var(--springy);
     background-size:cover; background-position:center;
   }
   .swatch:hover .chip { border-radius:24px; }
+  .swatch:active .chip { transform:scale(.94); }
   .swatch[aria-pressed="true"] { color:var(--fg); }
   .swatch[aria-pressed="true"] .chip { border-radius:32px; box-shadow:0 0 0 3px var(--sheet), 0 0 0 5px var(--accent); }
   .chip svg { width:24px; height:24px; fill:#fff; opacity:0; transform:scale(.6); transition:opacity .15s, transform .2s var(--ease);
@@ -285,7 +293,9 @@
   .seg button {
     flex:1; height:40px; border:1px solid var(--outline); font-size:14px; font-weight:500; color:var(--fg);
     display:flex; align-items:center; justify-content:center; gap:6px;
+    transition:background-color var(--fast) ease-out, color var(--fast) ease-out, transform var(--fast) ease-out;
   }
+  .seg button:hover:not([aria-pressed="true"]) { background:color-mix(in srgb, var(--fg) 8%, transparent); }
   .seg button:first-child { border-radius:20px 0 0 20px; }
   .seg button:last-child { border-radius:0 20px 20px 0; margin-left:-1px; }
   .seg button[aria-pressed="true"] { background:var(--tonal); color:var(--on-tonal); }
@@ -304,7 +314,7 @@
 
   #notice { position:fixed; left:50%; bottom:48px; transform:translateX(-50%); margin:0; padding:12px 20px; border-radius:12px; background:var(--fg); color:var(--bg); font-size:14px; z-index:20; }
 
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; animation:none !important; } }
 </style></head>
 <body data-theme="default">
 <div id="wall"></div>

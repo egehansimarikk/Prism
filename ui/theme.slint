@@ -71,14 +71,40 @@ export global Theme {
     out property <length> headline-sm: 24px;
     out property <string> mono: "monospace";
 
-    // ---- Motion ----
-    out property <duration> motion-short: 120ms;
-    out property <duration> motion-medium: 220ms;
-    out property <duration> motion-long: 320ms;
-
     // ---- State-layer opacities ----
     out property <float> hover-opacity: 0.08;
     out property <float> press-opacity: 0.12;
+}
+
+// Motion tokens. Short and front-loaded: at 144Hz a 110ms fade is still 16 frames.
+export global Motion {
+    // Hover and press feedback (ease-out).
+    out property <duration> fast: 110ms;
+    // Menus, popovers and panels entering; M3 emphasized decelerate.
+    out property <duration> medium: 180ms;
+    out property <easing> decelerate: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+    // Icon pops and active pills; overshoots a little.
+    out property <duration> spring: 220ms;
+    out property <easing> springy: cubic-bezier(0.34, 1.56, 0.64, 1.0);
+    // Leaving is quicker than arriving.
+    out property <duration> exit: 110ms;
+}
+
+// Keeps an `if` element alive while it animates out. Bind the element's
+// condition to `live` and its look to `t`, `scale` and `lift`.
+export component Presence inherits Rectangle {
+    in property <bool> open;
+    in property <duration> leave: Motion.exit;
+    out property <float> t: open ? 1 : 0;
+    animate t { duration: root.open ? Motion.medium : root.leave; easing: Motion.decelerate; }
+    // `t` is read first, so it has a start value before `open` changes.
+    out property <bool> live: t > 0 || open;
+    out property <float> scale: 0.95 + 0.05 * t;
+    out property <length> lift: (t - 1) * 6px;
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
 }
 
 // Material Symbols path data (24×24 viewbox).
@@ -153,10 +179,11 @@ export component Icon inherits Path {
     commands: icon;
     fill: tint;
     stroke-width: 0px;
-    animate fill { duration: Theme.motion-short; }
+    animate fill { duration: Motion.fast; easing: ease-out; }
 }
 
 // Circular 40px icon button with an M3 state layer, optional "selected" tonal fill and badge dot.
+// The look shrinks under the pointer; the hit area stays put.
 export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> enabled: true;
@@ -166,42 +193,58 @@ export component IconButton inherits Rectangle {
     in property <length> size: 40px;
     in property <length> icon-size: 20px;
     in property <string> tooltip;
+    // For the owner to animate the glyph alone.
+    in property <angle> icon-rotation: 0deg;
+    in property <float> icon-scale: 1;
+    out property <bool> hovered: ta.has-hover;
     callback clicked();
 
     width: size;
     height: size;
-    border-radius: self.height / 2;
-    background: selected ? Theme.secondary-container : transparent;
-    animate background { duration: Theme.motion-short; }
     accessible-role: button;
     accessible-label: tooltip;
     accessible-action-default => { if (enabled) { root.clicked(); } }
 
-    state-layer := Rectangle {
-        border-radius: parent.border-radius;
-        background: !root.enabled ? transparent
-            : ta.pressed ? Theme.on-surface.with-alpha(Theme.press-opacity)
-            : ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity)
-            : transparent;
-        animate background { duration: Theme.motion-short; }
-    }
+    visual := Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: self.height / 2;
+        transform-scale: ta.pressed && root.enabled ? 0.92 : 1;
+        animate transform-scale { duration: Motion.fast; easing: ease-out; }
+        background: root.selected ? Theme.secondary-container : Theme.secondary-container.with-alpha(0);
+        animate background { duration: Motion.fast; easing: ease-out; }
 
-    Icon {
-        icon: root.icon;
-        size: root.icon-size;
-        tint: !root.enabled ? Theme.on-surface.with-alpha(0.38)
-            : root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
-    }
+        Rectangle {
+            border-radius: parent.border-radius;
+            background: Theme.on-surface.with-alpha(!root.enabled ? 0
+                : ta.pressed ? Theme.press-opacity
+                : ta.has-hover ? Theme.hover-opacity : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
+        }
 
-    if root.badge: Rectangle {
-        x: parent.width - 13px;
-        y: 7px;
-        width: 8px;
-        height: 8px;
-        border-radius: 4px;
-        background: root.badge-color;
-        border-width: 1.5px;
-        border-color: Theme.surface-container;
+        Rectangle {
+            width: root.icon-size;
+            height: root.icon-size;
+            transform-rotation: root.icon-rotation;
+            transform-scale: root.icon-scale;
+            Icon {
+                icon: root.icon;
+                size: root.icon-size;
+                tint: !root.enabled ? Theme.on-surface.with-alpha(0.38)
+                    : root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
+            }
+        }
+
+        if root.badge: Rectangle {
+            x: parent.width - 13px;
+            y: 7px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.badge-color;
+            border-width: 1.5px;
+            border-color: Theme.surface-container;
+        }
     }
 
     ta := TouchArea {
@@ -226,18 +269,17 @@ component ButtonBase inherits Rectangle {
     border-width: border-color-normal == transparent ? 0px : 1px;
     border-color: border-color-normal;
     background: !enabled && container-color != transparent ? Theme.on-surface.with-alpha(0.12) : container-color;
-    animate background { duration: Theme.motion-short; }
+    animate background { duration: Motion.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: text;
     accessible-action-default => { if (enabled) { root.clicked(); } }
 
     Rectangle {
         border-radius: parent.border-radius;
-        background: !root.enabled ? transparent
-            : ta.pressed ? root.content-color.with-alpha(Theme.press-opacity)
-            : ta.has-hover ? root.content-color.with-alpha(Theme.hover-opacity)
-            : transparent;
-        animate background { duration: Theme.motion-short; }
+        background: root.content-color.with-alpha(!root.enabled ? 0
+            : ta.pressed ? Theme.press-opacity
+            : ta.has-hover ? Theme.hover-opacity : 0);
+        animate background { duration: Motion.fast; easing: ease-out; }
     }
 
     HorizontalLayout {
@@ -296,7 +338,7 @@ export component Chip inherits Rectangle {
     height: 24px;
     border-radius: 8px;
     background: container-color;
-    animate background { duration: Theme.motion-short; }
+    animate background { duration: Motion.fast; easing: ease-out; }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -324,7 +366,7 @@ export component LinearProgress inherits Rectangle {
         height: parent.height;
         border-radius: 2px;
         background: Theme.primary;
-        animate width { duration: Theme.motion-medium; easing: ease-out; }
+        animate width { duration: Motion.medium; easing: ease-out; }
     }
     if root.progress < 0: Rectangle {
         width: parent.width * 0.35;
@@ -336,14 +378,21 @@ export component LinearProgress inherits Rectangle {
 }
 
 // Modal dialog surface (surface-container-high, 28px corners) over a scrim.
+// The scrim fades in while the surface fades and grows into place.
 export component Dialog inherits Rectangle {
     in property <length> dialog-width: 640px;
     in property <length> dialog-height: 560px;
+    private property <float> reveal: 0;
+    animate reveal { duration: Motion.medium; easing: Motion.decelerate; }
+    init => { self.reveal = 1; }
     callback dismiss();
 
-    background: Theme.scrim.with-alpha(0.45);
     // Swallow pointer events so nothing behind the scrim reacts.
     TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        background: Theme.scrim.with-alpha(0.45);
+        opacity: root.reveal;
+    }
 
     surface := Rectangle {
         width: min(root.dialog-width, root.width - 48px);
@@ -356,6 +405,8 @@ export component Dialog inherits Rectangle {
         drop-shadow-color: #00000055;
         drop-shadow-offset-y: 8px;
         clip: true;
+        opacity: root.reveal;
+        transform-scale: 0.94 + 0.06 * root.reveal;
         // Clicks inside the surface must not dismiss.
         TouchArea { }
         @children
@@ -369,8 +420,8 @@ export component MenuItem inherits Rectangle {
     in property <string> trailing;
     callback clicked();
     height: 44px;
-    background: ta.pressed ? Theme.on-surface.with-alpha(Theme.press-opacity)
-        : ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity) : transparent;
+    background: Theme.on-surface.with-alpha(ta.pressed ? Theme.press-opacity : ta.has-hover ? Theme.hover-opacity : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: text;
     accessible-action-default => { root.clicked(); }
@@ -415,7 +466,7 @@ export component Switch inherits Rectangle {
     border-width: checked ? 0px : 2px;
     border-color: Theme.outline;
     opacity: enabled ? 1 : 0.38;
-    animate background { duration: Theme.motion-short; }
+    animate background { duration: Motion.fast; easing: ease-out; }
     accessible-role: switch;
     accessible-checked: checked;
     accessible-action-default => { if (enabled) { root.checked = !root.checked; root.toggled(root.checked); } }
@@ -427,7 +478,7 @@ export component Switch inherits Rectangle {
         x: root.checked ? parent.width - self.width - 4px : 8px;
         y: (parent.height - self.height) / 2;
         background: root.checked ? Theme.on-primary : Theme.outline;
-        animate x, width { duration: Theme.motion-short; easing: ease-out; }
+        animate x, width { duration: Motion.spring; easing: Motion.springy; }
     }
     TouchArea {
         enabled: root.enabled;
@@ -457,7 +508,7 @@ export component Checkbox inherits Rectangle {
             border-width: root.checked ? 0px : 2px;
             border-color: Theme.on-surface-variant;
             background: root.checked ? Theme.primary : transparent;
-            animate background { duration: Theme.motion-short; }
+            animate background { duration: Motion.fast; easing: ease-out; }
             if root.checked: Icon { icon: Icons.check; size: 16px; tint: Theme.on-primary; }
         }
         Text {
@@ -494,7 +545,7 @@ export component TextField inherits Rectangle {
     background: Theme.surface-container-highest;
     border-width: input.has-focus ? 2px : 0px;
     border-color: Theme.primary;
-    animate border-width { duration: Theme.motion-short; }
+    animate border-width { duration: Motion.fast; easing: ease-out; }
 
     HorizontalLayout {
         padding-left: 16px;
@@ -550,7 +601,7 @@ export component SegmentedButton inherits Rectangle {
             min-width: 88px;
             background: i == root.selected ? Theme.secondary-container
                 : seg-ta.has-hover ? Theme.on-surface.with-alpha(Theme.hover-opacity) : transparent;
-            animate background { duration: Theme.motion-short; }
+            animate background { duration: Motion.fast; easing: ease-out; }
             if i > 0: Rectangle { x: 0; width: 1px; background: Theme.outline; }
             HorizontalLayout {
                 alignment: center;
@@ -582,6 +633,8 @@ export component SegmentedButton inherits Rectangle {
 
 // Anchored popover surface (menus, downloads, site info).
 export component Popover inherits Rectangle {
+    // On its way out: still drawn, no longer usable.
+    in property <bool> leaving;
     border-radius: Theme.shape-lg;
     background: Theme.surface-container;
     drop-shadow-blur: 18px;
@@ -591,9 +644,20 @@ export component Popover inherits Rectangle {
     // Swallow clicks so the dismiss layer underneath does not close us.
     TouchArea { }
     @children
+    if root.leaving: TouchArea { }
 }
 
 export component Divider inherits Rectangle {
     height: 1px;
     background: Theme.outline-variant;
+}
+
+// Reload / stop. The glyph makes one turn whenever a load starts, by click or by key.
+export component ReloadButton inherits IconButton {
+    in property <bool> loading;
+    private property <angle> turns: 0deg;
+    animate turns { duration: 420ms; easing: Motion.decelerate; }
+    changed loading => { if (self.loading) { self.turns += 360deg; } }
+    icon: loading ? Icons.close : Icons.reload;
+    icon-rotation: turns;
 }

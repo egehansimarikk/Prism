@@ -1,5 +1,5 @@
 import { Spinner, ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, IconButton, TextField } from "theme.slint";
+import { Theme, Icons, Icon, IconButton, TextField, Motion } from "theme.slint";
 import { Shell, TabRow } from "state.slint";
 
 export component SiteIcon inherits Rectangle {
@@ -69,9 +69,12 @@ component TabChip inherits Rectangle {
     horizontal-stretch: 1;
     border-top-left-radius: Theme.shape-md;
     border-top-right-radius: Theme.shape-md;
-    background: tab.active ? Theme.surface : ta.has-hover || tab.shown ? Theme.surface-container-high : transparent;
+    // The close button takes the pointer from the tab, so it counts as hovering too.
+    private property <bool> hovered: ta.has-hover || close-hovered;
+    private property <bool> close-hovered;
+    background: tab.active ? Theme.surface : hovered || tab.shown ? Theme.surface-container-high : Theme.surface-container-high.with-alpha(0);
+    animate background { duration: Motion.fast; easing: ease-out; }
     opacity: ta.dragging ? 0.6 : 1;
-    animate background { duration: Theme.motion-short; }
     clip: true;
     accessible-role: AccessibleRole.tab;
     accessible-label: tab.title;
@@ -115,6 +118,9 @@ component TabChip inherits Rectangle {
             icon-size: 14px;
             icon: Icons.close;
             tooltip: "Close tab (Ctrl+W)";
+            opacity: root.tab.active || root.hovered ? 1 : 0;
+            animate opacity { duration: Motion.fast; easing: ease-out; }
+            changed hovered => { root.close-hovered = self.hovered; }
             clicked => { Shell.tab-command("close", root.tab.id); }
         }
     }
@@ -148,6 +154,7 @@ component GroupChip inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: 8px;
         background: ta.has-hover ? root.group.group-color.brighter(0.1) : root.group.group-color;
+        animate background { duration: Motion.fast; easing: ease-out; }
         label := Text {
             width: parent.width;
             height: parent.height;
@@ -191,12 +198,25 @@ component SideTab inherits Rectangle {
     in property <TabRow> tab;
     height: 38px;
     border-radius: Theme.shape-md;
-    background: tab.active ? Theme.secondary-container : ta.has-hover || tab.shown ? Theme.surface-container-high : transparent;
+    private property <bool> hovered: ta.has-hover || close-hovered;
+    private property <bool> close-hovered;
+    background: tab.active ? Theme.secondary-container : hovered || tab.shown ? Theme.surface-container-high : Theme.surface-container-high.with-alpha(0);
+    animate background { duration: Motion.fast; easing: ease-out; }
     opacity: ta.dragging ? 0.6 : 1;
     accessible-role: AccessibleRole.tab;
     accessible-label: tab.title;
     accessible-action-default => { Shell.tab-command("select", root.tab.id); }
     ta := TabTouch { id: root.tab.id; slot: root.height + 2px; sideways: false; }
+    // Marks the active tab; a grouped tab already has its colour stripe there.
+    Rectangle {
+        x: 2px;
+        width: 3px;
+        height: root.tab.active && !root.tab.grouped ? 18px : 0px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 1.5px;
+        background: Theme.primary;
+        animate height { duration: Motion.spring; easing: Motion.springy; }
+    }
     if root.tab.grouped: Rectangle { x: 2px; y: 8px; width: 3px; height: parent.height - 16px; border-radius: 1.5px; background: root.tab.group-color; }
     HorizontalLayout {
         padding-left: root.tab.grouped ? 16px : 10px;
@@ -221,7 +241,10 @@ component SideTab inherits Rectangle {
             tooltip: root.tab.muted ? "Unmute tab" : "Mute tab";
             clicked => { Shell.tab-command("mute", root.tab.id); }
         }
-        if ta.has-hover || root.tab.active: IconButton {
+        IconButton {
+            opacity: root.tab.active || root.hovered ? 1 : 0;
+            animate opacity { duration: Motion.fast; easing: ease-out; }
+            changed hovered => { root.close-hovered = self.hovered; }
             y: (parent.height - self.height) / 2;
             size: 26px;
             icon-size: 14px;
@@ -235,6 +258,9 @@ component SideTab inherits Rectangle {
 component SideGroup inherits Rectangle {
     in property <TabRow> group;
     height: 32px;
+    border-radius: Theme.shape-sm;
+    background: Theme.on-surface.with-alpha(ta.has-hover ? Theme.hover-opacity : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
     ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
@@ -303,5 +329,5 @@ export component TabSidebar inherits Rectangle {
         }
         pointer-event(e) => { if (e.kind == PointerEventKind.up) { Shell.command("save-vertical-width"); } }
     }
-    Rectangle { x: parent.width - 1px; width: 1px; background: edge.has-hover ? Theme.primary : Theme.outline-variant; }
+    Rectangle { x: parent.width - 1px; width: 1px; background: edge.has-hover ? Theme.primary : Theme.outline-variant; animate background { duration: Motion.fast; easing: ease-out; } }
 }

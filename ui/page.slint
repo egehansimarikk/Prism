@@ -1,5 +1,5 @@
 // Web pages: the frames Chromium renders, and the pointer events they need.
-import { Theme, Icons, Icon, IconButton, TonalButton, LinearProgress } from "theme.slint";
+import { Theme, Icons, Icon, IconButton, ReloadButton, TonalButton, LinearProgress, Motion } from "theme.slint";
 import { Shell, Pane } from "state.slint";
 
 export component WebSurface inherits Rectangle {
@@ -40,13 +40,14 @@ component PaneBar inherits Rectangle {
     in property <Pane> pane;
     height: 36px;
     background: Shell.focused-pane == index ? Theme.surface-container-high : Theme.surface-container;
+    animate background { duration: Motion.fast; easing: ease-out; }
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 4px;
         spacing: 2px;
         IconButton { y: 3px; size: 30px; icon-size: 16px; icon: Icons.back; tooltip: "Back"; enabled: root.pane.can-back; clicked => { Shell.pane-command(root.index, "back"); } }
         IconButton { y: 3px; size: 30px; icon-size: 16px; icon: Icons.forward; tooltip: "Forward"; enabled: root.pane.can-forward; clicked => { Shell.pane-command(root.index, "forward"); } }
-        IconButton { y: 3px; size: 30px; icon-size: 16px; icon: root.pane.loading ? Icons.close : Icons.reload; tooltip: "Reload"; clicked => { Shell.pane-command(root.index, "reload"); } }
+        ReloadButton { y: 3px; size: 30px; icon-size: 16px; loading: root.pane.loading; tooltip: "Reload"; clicked => { Shell.pane-command(root.index, "reload"); } }
         Rectangle {
             y: 4px;
             height: 28px;
@@ -119,7 +120,7 @@ export component PageArea inherits Rectangle {
     if root.split: Rectangle {
         x: root.first;
         width: 8px;
-        Rectangle { width: 4px; height: 40px; border-radius: 2px; background: divider.has-hover || divider.pressed ? Theme.primary : Theme.outline-variant; }
+        Rectangle { width: 4px; height: 40px; border-radius: 2px; background: divider.has-hover || divider.pressed ? Theme.primary : Theme.outline-variant; animate background { duration: Motion.fast; easing: ease-out; } }
         divider := TouchArea {
             mouse-cursor: ew-resize;
             moved => {

@@ -1,6 +1,6 @@
 // The WebHID device chooser and the "install as app" confirmation.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog } from "theme.slint";
+import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog, Motion } from "theme.slint";
 import { Shell, HidRow } from "state.slint";
 
 component DeviceRow inherits Rectangle {
@@ -9,7 +9,8 @@ component DeviceRow inherits Rectangle {
     callback chosen();
     height: 56px;
     border-radius: Theme.shape-md;
-    background: root.selected ? Theme.secondary-container : ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+    background: root.selected ? Theme.secondary-container : Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
     accessible-role: radio-button;
     accessible-label: root.entry.name + ", " + root.entry.ids;
     accessible-checked: root.selected;
