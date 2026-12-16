@@ -1,0 +1,84 @@
+# Binary package: Prism and its Chromium runtime are built beforehand and staged by
+# scripts/package-stage.sh; this spec only packs the staged tree.
+Name:           prism
+Version:        @VERSION@
+Release:        1
+Summary:        Material You web browser for Linux
+License:        GPL-3.0-only
+URL:            https://github.com/egehansimarikk/prism
+
+# libcef.so and friends are bundled in /usr/lib/prism. Without this, rpm would advertise their
+# private sonames as provides (and demand the bundled ones as requires). The real system
+# dependencies are declared by hand below.
+AutoReqProv:    no
+
+Requires:       nss
+Requires:       nspr
+Requires:       libX11
+Requires:       libxcb
+Requires:       libXcomposite
+Requires:       libXdamage
+Requires:       libXext
+Requires:       libXfixes
+Requires:       libXrandr
+Requires:       mesa-libgbm
+Requires:       libdrm
+Requires:       alsa-lib
+Requires:       libwayland-client
+Requires:       xdg-desktop-portal
+Requires:       glib2
+Requires:       atk
+Requires:       at-spi2-atk
+Requires:       at-spi2-core
+Requires:       cups-libs
+Requires:       dbus-libs
+Requires:       expat
+Requires:       libxkbcommon
+Requires:       cairo
+Requires:       pango
+Requires:       systemd-libs
+Requires:       fontconfig
+
+# The payload is prebuilt: nothing to strip, no debuginfo, no build-id links.
+%global debug_package %{nil}
+%global __strip /bin/true
+%global __os_install_post %{nil}
+%global _build_id_links none
+# xz payloads stay installable on older RHEL-family releases too.
+%global _binary_payload w6.xzdio
+
+%description
+Prism is a fast, private web browser with a Slint interface over an offscreen-rendered
+Chromium (CEF). It has per-profile data with custom avatars, a one-click importer for
+Firefox, Chrome and Brave, encrypted backups, Chrome Web Store extension support, a
+built-in ad, tracker and cookie-banner shield, and MPRIS media controls.
+
+The Chromium runtime is bundled in /usr/lib/prism.
+
+%prep
+
+%build
+
+%install
+mkdir -p %{buildroot}
+cp -a @STAGE@/usr %{buildroot}/usr
+
+%post
+gtk-update-icon-cache -q -t -f %{_datadir}/icons/hicolor 2>/dev/null || :
+update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
+
+%postun
+gtk-update-icon-cache -q -t -f %{_datadir}/icons/hicolor 2>/dev/null || :
+update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
+
+%files
+%license /usr/share/licenses/prism/LICENSE
+%doc /usr/share/doc/prism
+/usr/bin/prism
+/usr/lib/prism
+/usr/share/applications/prism.desktop
+/usr/share/icons/hicolor/*/apps/prism.*
+
+%changelog
+* Tue Dec 15 2026 Prism contributors <noreply@github.com> - @VERSION@-1
+- Release @VERSION@

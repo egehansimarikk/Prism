@@ -83,6 +83,11 @@ export struct Prompt {
     has-remember: bool,
 }
 
+// One physical device in the WebHID chooser.
+export struct HidRow { name: string, ids: string, nodes: string, blocked: bool, chmod: string, udev: string }
+export struct HidPicker { visible: bool, site: string, rows: [HidRow] }
+export struct InstallOffer { visible: bool, url: string, has-icon: bool, icon: image }
+
 export enum Popover {
     none, suggestions, downloads, menu, site, media, profiles, context, logins, extension, extensions, group, capture, print
 }
@@ -178,6 +183,26 @@ export global Shell {
     in-out property <bool> find-case;
     in property <int> find-current;
     in property <int> find-total;
+
+    // ---------------- Apps and devices ----------------
+    // The window runs one installed app: no tabs, its own header.
+    in property <bool> app-mode;
+    in property <string> app-name;
+    in property <image> app-icon;
+    in property <bool> app-has-icon;
+    in property <string> app-origin;
+    // The page has a manifest and is not installed yet; the site's name.
+    in property <bool> installable;
+    in property <InstallOffer> install;
+    in-out property <string> install-name;
+    // Names of the devices the page has open.
+    in property <string> hid-active;
+    in property <HidPicker> hid-picker;
+    in-out property <int> hid-selected;
+    in property <[MenuRow]> site-devices;
+    callback install-answer(bool);
+    callback hid-answer(bool);
+    callback hid-copy(string);
 
     callback command(string);
     callback tab-command(string, int);

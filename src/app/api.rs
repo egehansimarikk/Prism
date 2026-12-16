@@ -5,11 +5,12 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
 use cef::ImplCookieManager;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{App, newtab, on_ui_thread, scripts};
+use super::{App, apps, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
 use crate::adblock::LISTS;
 use crate::cef_engine::pages::Response;
 use crate::config::{self, SEARCH_ENGINES};
@@ -102,7 +103,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         }
         "sites/set" => {
             services.sites.set(text(body, "host"), text(body, "key"), body["value"].as_str());
-            on_ui_thread(App::sync);
+            on_every_window(App::sync);
             done
         }
 
@@ -130,7 +131,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 bail!("Give the profile a name.");
             }
             services.profiles.create(name, text(body, "avatar"), text(body, "color"))?;
-            on_ui_thread(App::refresh_profile);
+            on_every_window(App::refresh_profile);
             profile_list()
         }
         "profiles/update" => {
@@ -139,7 +140,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 bail!("Give the profile a name.");
             }
             services.profiles.update(text(body, "id"), name, text(body, "avatar"), text(body, "color"))?;
-            on_ui_thread(App::refresh_profile);
+            on_every_window(App::refresh_profile);
             profile_list()
         }
         "profiles/avatar" => {
@@ -153,13 +154,13 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             );
             if let Some(file) = picked {
                 services.profiles.set_avatar_from(id, file.path())?;
-                on_ui_thread(App::refresh_profile);
+                on_every_window(App::refresh_profile);
             }
             profile_list()
         }
         "profiles/avatar-reset" => {
             services.profiles.reset_avatar(text(body, "id"))?;
-            on_ui_thread(App::refresh_profile);
+            on_every_window(App::refresh_profile);
             profile_list()
         }
         "profiles/delete" => {
@@ -168,7 +169,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 bail!("This profile is open here. Delete it from another one.");
             }
             services.profiles.delete(id)?;
-            on_ui_thread(App::refresh_profile);
+            on_every_window(App::refresh_profile);
             profile_list()
         }
         "profiles/open" => {
@@ -192,8 +193,35 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 wait(rfd::AsyncFileDialog::new().set_title("Import profile").add_filter("Prism backup", &["prism-backup"]).pick_file());
             let Some(file) = file else { return Ok(json!({ "canceled": true })) };
             let profile = backup::import(&services.profiles, text(body, "password"), &std::fs::read(file.path())?)?;
-            on_ui_thread(App::refresh_profile);
+            on_every_window(App::refresh_profile);
             Ok(json!({ "id": profile.id, "name": profile.name }))
+        }
+
+        // ---------------- Installed apps ----------------
+        "apps" => app_list(),
+        "apps/open" => {
+            let app = find_app(body)?;
+            if app.profile == services.profile_id {
+                on_ui_thread(move |_| open_app_window(&app.url));
+            } else {
+                let exe = std::env::current_exe().context("cannot find the Prism executable")?;
+                std::process::Command::new(exe)
+                    .args([format!("--app={}", app.url), format!("--profile={}", app.profile)])
+                    .stdin(std::process::Stdio::null())
+                    .spawn()
+                    .context("the app cannot be started")?;
+            }
+            done
+        }
+        "apps/uninstall" => {
+            let data = dirs::data_dir().context("there is no data folder")?;
+            crate::webapps::uninstall(&data, &find_app(body)?.id)?;
+            desktop::refresh_caches(&data);
+            on_every_window(|app| {
+                apps::forget_installed();
+                app.sync_page();
+            });
+            app_list()
         }
 
         // ---------------- Passwords ----------------
@@ -261,12 +289,12 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 Some(id) => db().update_bookmark(id, title, &url, folder)?,
                 None => drop(db().add_bookmark(title, &url, folder)?),
             }
-            on_ui_thread(App::refresh_bookmarks);
+            on_every_window(App::refresh_bookmarks);
             done
         }
         "bookmarks/delete" => {
             db().delete_bookmark(id(body)?)?;
-            on_ui_thread(App::refresh_bookmarks);
+            on_every_window(App::refresh_bookmarks);
             done
         }
 
@@ -299,12 +327,12 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 "remove" => drop(db().delete_download(id)?),
                 other => bail!("unknown action {other:?}"),
             }
-            on_ui_thread(App::refresh_downloads);
+            on_every_window(App::refresh_downloads);
             done
         }
         "downloads/clear" => {
             db().clear_finished_downloads()?;
-            on_ui_thread(App::refresh_downloads);
+            on_every_window(App::refresh_downloads);
             done
         }
 
@@ -392,6 +420,31 @@ fn settings() -> Result<Value> {
         "chromium": format!("{}.{}.{}", cef::sys::CHROME_VERSION_MAJOR, cef::sys::CHROME_VERSION_MINOR, cef::sys::CHROME_VERSION_BUILD),
         "data": services.dir,
     }))
+}
+
+fn installed_apps() -> Vec<crate::webapps::WebApp> {
+    dirs::data_dir().map(|d| crate::webapps::list(&d)).unwrap_or_default()
+}
+
+fn find_app(body: &Value) -> Result<crate::webapps::WebApp> {
+    installed_apps().into_iter().find(|a| a.id == text(body, "id")).context("The app is not installed.")
+}
+
+fn app_list() -> Result<Value> {
+    let services = services::get();
+    let data = dirs::data_dir().unwrap_or_default();
+    let apps: Vec<Value> = installed_apps()
+        .into_iter()
+        .map(|a| {
+            let [png, _] = crate::webapps::icon_paths(&data, &a.id);
+            let icon = std::fs::read(png)
+                .ok()
+                .map(|b| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
+            let profile = services.profiles.get(&a.profile).map(|p| p.name).unwrap_or_else(|| a.profile.clone());
+            json!({ "id": a.id, "name": a.name, "url": a.url, "profile": profile, "icon": icon })
+        })
+        .collect();
+    Ok(json!({ "apps": apps }))
 }
 
 fn profile_list() -> Result<Value> {

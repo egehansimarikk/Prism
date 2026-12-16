@@ -6,14 +6,25 @@ use std::time::Duration;
 use cef::*;
 use slint::ComponentHandle;
 
+use super::favicon::{IconPlan, icon_plan};
 use super::strip::{Certificate, Tab, TabId};
-use super::{App, NEW_TAB, later, on_ui_thread, with_app};
+use super::{App, NEW_TAB, later, on_view, relaunched, windows};
 use crate::cef_engine::{EngineEvent, View, ViewId, text};
 use crate::services;
+use crate::system::tab_icons;
 
 /// Entry point for `cef_engine::emit`; runs on the UI thread.
 pub fn on_engine_event(event: EngineEvent) {
-    with_app(|app| app.engine_event(event));
+    match event {
+        EngineEvent::Relaunched { args, app } => relaunched(args, app),
+        EngineEvent::DownloadsChanged => windows::all().iter().for_each(|w| windows::enter(w, App::refresh_downloads)),
+        EngineEvent::HardwareFailed => windows::all().iter().for_each(|w| windows::enter(w, App::use_software_frames)),
+        event => {
+            if let Some(window) = event.view().and_then(windows::owner).or_else(windows::main) {
+                windows::enter(&window, |app| app.engine_event(event));
+            }
+        }
+    }
 }
 
 fn is_web(url: &str) -> bool {
@@ -41,13 +52,13 @@ impl App {
             EngineEvent::Created { view } => self.created(view),
             EngineEvent::Closed { view } => self.closed(view),
             EngineEvent::Crashed { view } => {
+                crate::hid::bridge::context_gone(view, None);
                 self.tab_of(view, |t| {
                     t.crashed = true;
                     t.loading = false;
                 });
                 self.sync();
             }
-            EngineEvent::HardwareFailed => self.use_software_frames(),
             EngineEvent::Address { view, url } => self.address_changed(view, &url),
             EngineEvent::Title { view, title } => {
                 let mut url = String::new();
@@ -131,21 +142,14 @@ impl App {
             }
             EngineEvent::OpenTab { opener, url, foreground } => self.open_tab_from(opener, &url, foreground),
             EngineEvent::InstallScript { url } => self.install_script(&url),
-            EngineEvent::OpenExternal { url } => self.ask_external(&url),
-            EngineEvent::DownloadsChanged => self.refresh_downloads(),
+            EngineEvent::OpenExternal { url, .. } => self.ask_external(&url),
             EngineEvent::Ime { view, x, y, width, height } => {
                 if self.keyboard_view().is_some_and(|v| v.id == view) {
                     self.place_input_method(x, y, width, height);
                 }
             }
-            EngineEvent::Relaunched { url } => {
-                match url {
-                    Some(url) if self.ready.get() => self.open_typed(&url),
-                    Some(url) => self.waiting_urls.borrow_mut().push(url),
-                    None => self.new_tab(),
-                }
-                self.raise();
-            }
+            // Handled before a window is chosen.
+            EngineEvent::HardwareFailed | EngineEvent::DownloadsChanged | EngineEvent::Relaunched { .. } => {}
         }
     }
 
@@ -186,13 +190,18 @@ impl App {
         let mut before = String::new();
         let mut loading = false;
         let icon = self.icon_of(url);
+        let mut plan = IconPlan::Keep;
         let Some(id) = self.tab_of(view, |t| {
             before = std::mem::replace(&mut t.url, url.to_string());
             loading = t.loading;
+            // The icon only changes with the origin; a single-page app keeps its own.
+            plan = icon_plan(&before, url, icon.is_some());
+            match plan {
+                IconPlan::Keep => {}
+                IconPlan::Cached => (t.icon_pending, t.icon_url, t.icon) = (false, None, icon),
+                IconPlan::Reset => (t.icon_pending, t.icon_url, t.icon) = (is_web(url), None, None),
+            }
             if services::host_of(&before) != services::host_of(url) {
-                t.icon_pending = icon.is_none() && is_web(url);
-                t.icon_url = None;
-                t.icon = icon;
                 t.title.clear();
                 t.blocked_popup = None;
                 t.certificate = None;
@@ -200,9 +209,18 @@ impl App {
             if before != url {
                 t.readable = false;
             }
+            if tab_icons::origin_of(&before) != tab_icons::origin_of(url) {
+                t.manifest = false;
+            }
         }) else {
             return;
         };
+        match plan {
+            IconPlan::Cached => self.renew_stale_icon(view, url),
+            // A single-page app may never load or advertise anything: ask for /favicon.ico.
+            IconPlan::Reset if is_web(url) => later(Duration::from_millis(1500), move |app| app.icon_fallback(view)),
+            _ => {}
+        }
         if services::host_of(&before) != services::host_of(url) {
             self.logins.borrow_mut().remove(&view);
             self.services.userscripts.forget(view);
@@ -237,12 +255,22 @@ impl App {
         if url == NEW_TAB {
             v.with_host(|_, host| host.set_focus(1));
         }
+        // A page with a manifest is offered for installing.
+        if is_web(url) && !self.is_app() {
+            v.eval_isolated("!!document.querySelector('link[rel~=\"manifest\"]')".into(), move |found| {
+                let manifest = found == Some(serde_json::Value::Bool(true));
+                on_view(view, move |app| {
+                    app.tab_of(view, |t| t.manifest = manifest);
+                    app.sync_page();
+                });
+            });
+        }
         // Reader mode is offered when the page has an article; content may still be arriving.
         if is_web(url) {
             later(Duration::from_millis(700), move |_| {
                 v.eval_isolated("!!(globalThis.__prism && globalThis.__prism.article())".into(), move |found| {
                     let readable = found == Some(serde_json::Value::Bool(true));
-                    on_ui_thread(move |app| {
+                    on_view(view, move |app| {
                         app.tab_of(view, |t| t.readable = readable);
                         app.sync_page();
                     });
@@ -253,6 +281,7 @@ impl App {
     }
 
     fn read_certificate(&self, view: &View, id: TabId) {
+        let page = view.id;
         view.with_host(move |_, host| {
             let status = host.visible_navigation_entry().and_then(|e| e.sslstatus());
             let certificate = status.filter(|s| s.is_secure_connection() == 1).and_then(|s| {
@@ -269,7 +298,7 @@ impl App {
                     expires: c.valid_expiry().val / 1_000_000 - 11_644_473_600,
                 })
             });
-            on_ui_thread(move |app| {
+            on_view(page, move |app| {
                 if let Some(tab) = app.strip.borrow_mut().get_mut(id) {
                     tab.certificate = certificate;
                 }

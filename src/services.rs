@@ -129,9 +129,9 @@ impl Services {
         }
         if old.extensions != new.extensions {
             self.userscripts.rebuild(&new);
-            crate::app::on_ui_thread(|app| app.refresh_user_content());
+            crate::app::on_every_window(|app| app.refresh_user_content());
         }
-        crate::app::on_ui_thread(move |app| app.config_changed(&old));
+        crate::app::on_every_window(move |app| app.config_changed(&old));
         Ok(())
     }
 

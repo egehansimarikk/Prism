@@ -9,7 +9,7 @@ use slint::winit_030::winit::event::{ElementState, Ime, KeyEvent, MouseScrollDel
 use slint::winit_030::winit::keyboard::{Key, ModifiersState, NamedKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 
-use super::{App, on_ui_thread, with_app};
+use super::{App, on_ui_thread, windows};
 use crate::cef_engine::input::{self, Button, CONTROL, SHIFT};
 use crate::system::clipboard;
 use crate::ui::{Popover, Shell};
@@ -148,39 +148,45 @@ fn is_modifier(key: &Key) -> bool {
 impl App {
     pub(super) fn connect_ui(&self) {
         let window = self.ui.window();
-        window.on_winit_window_event(|_, event| with_app(|app| app.window_event(event)).unwrap_or(EventResult::Propagate));
-        window.on_close_requested(|| {
-            on_ui_thread(App::quit);
+        let id = self.id;
+        window.on_winit_window_event(move |_, event| {
+            windows::with_window(id, |app| app.window_event(event)).unwrap_or(EventResult::Propagate)
+        });
+        window.on_close_requested(move || {
+            windows::on_window(id, App::quit);
             slint::CloseRequestResponse::KeepWindowShown
         });
 
         let shell = self.ui.global::<Shell>();
         // Through the event loop: callbacks can arrive while the UI is being updated.
-        shell.on_command(|name| on_ui_thread(move |app| app.command(&name)));
-        shell.on_tab_command(|name, id| on_ui_thread(move |app| app.tab_command(&name, id)));
-        shell.on_item(|name, id| on_ui_thread(move |app| app.item(&name, &id)));
-        shell.on_navigate(|text| on_ui_thread(move |app| app.omnibox_entered(&text)));
-        shell.on_navigate_pane(|pane, text| on_ui_thread(move |app| app.pane_entered(pane, &text)));
-        shell.on_pane_command(|pane, name| on_ui_thread(move |app| app.pane_command(pane, &name)));
-        shell.on_edited(|text| on_ui_thread(move |app| app.suggest(&text)));
-        shell.on_choose_suggestion(|index| on_ui_thread(move |app| app.choose_suggestion(index)));
-        shell.on_move_tab(|id, delta| on_ui_thread(move |app| app.move_tab(id, delta)));
-        shell.on_filter_tabs(|_| on_ui_thread(App::sync_tabs));
-        shell.on_set_permission(|key, value| on_ui_thread(move |app| app.set_permission(&key, value)));
-        shell.on_prompt_answer(|yes| on_ui_thread(move |app| app.prompt_answered(yes)));
-        shell.on_rename_group(|name| on_ui_thread(move |app| app.rename_group(&name)));
-        shell.on_find_changed(|| on_ui_thread(|app| app.find(true, false)));
-        shell.on_print_pdf(|paper, landscape, margin| on_ui_thread(move |app| app.print_pdf(paper, landscape, margin)));
-        shell.on_resized(|surface, width, height| on_ui_thread(move |app| app.resized(surface.max(0) as usize, width, height)));
+        shell.on_command(move |name| windows::on_window(id, move |app| app.command(&name)));
+        shell.on_tab_command(move |name, tab| windows::on_window(id, move |app| app.tab_command(&name, tab)));
+        shell.on_item(move |name, item| windows::on_window(id, move |app| app.item(&name, &item)));
+        shell.on_navigate(move |text| windows::on_window(id, move |app| app.omnibox_entered(&text)));
+        shell.on_navigate_pane(move |pane, text| windows::on_window(id, move |app| app.pane_entered(pane, &text)));
+        shell.on_pane_command(move |pane, name| windows::on_window(id, move |app| app.pane_command(pane, &name)));
+        shell.on_edited(move |text| windows::on_window(id, move |app| app.suggest(&text)));
+        shell.on_choose_suggestion(move |index| windows::on_window(id, move |app| app.choose_suggestion(index)));
+        shell.on_move_tab(move |tab, delta| windows::on_window(id, move |app| app.move_tab(tab, delta)));
+        shell.on_filter_tabs(move |_| windows::on_window(id, App::sync_tabs));
+        shell.on_set_permission(move |key, value| windows::on_window(id, move |app| app.set_permission(&key, value)));
+        shell.on_prompt_answer(move |yes| windows::on_window(id, move |app| app.prompt_answered(yes)));
+        shell.on_install_answer(move |yes| windows::on_window(id, move |app| app.install_answer(yes)));
+        shell.on_hid_answer(move |yes| windows::on_window(id, move |app| app.hid_answer(yes)));
+        shell.on_hid_copy(move |text| windows::on_window(id, move |app| app.hid_copy(&text)));
+        shell.on_rename_group(move |name| windows::on_window(id, move |app| app.rename_group(&name)));
+        shell.on_find_changed(move || windows::on_window(id, |app| app.find(true, false)));
+        shell.on_print_pdf(move |paper, landscape, margin| windows::on_window(id, move |app| app.print_pdf(paper, landscape, margin)));
+        shell.on_resized(move |surface, width, height| windows::on_window(id, move |app| app.resized(surface.max(0) as usize, width, height)));
         // Pointer events go straight to the page: they only touch Chromium.
-        shell.on_pointer(|surface, kind, button, x, y| {
-            with_app(|app| app.pointer(surface.max(0) as usize, kind, button, x, y));
+        shell.on_pointer(move |surface, kind, button, x, y| {
+            windows::with_window(id, |app| app.pointer(surface.max(0) as usize, kind, button, x, y));
         });
-        shell.on_scroll(|surface, dx, dy, x, y| {
-            with_app(|app| app.scroll(surface.max(0) as usize, dx, dy, x, y));
+        shell.on_scroll(move |surface, dx, dy, x, y| {
+            windows::with_window(id, |app| app.scroll(surface.max(0) as usize, dx, dy, x, y));
         });
-        shell.on_left(|surface| {
-            with_app(|app| app.pointer_left(surface.max(0) as usize));
+        shell.on_left(move |surface| {
+            windows::with_window(id, |app| app.pointer_left(surface.max(0) as usize));
         });
     }
 
@@ -219,13 +225,13 @@ impl App {
     }
 
     fn page_has_keyboard(&self) -> bool {
-        self.ui.get_page_focused() && !self.shell().get_prompt().visible
+        self.ui.get_page_focused() && !self.modal()
     }
 
     fn key(&self, event: &KeyEvent) -> EventResult {
         let pressed = event.state == ElementState::Pressed;
         let modifiers = self.input.borrow().modifiers;
-        if self.shell().get_prompt().visible {
+        if self.modal() {
             return EventResult::Propagate;
         }
         if pressed {

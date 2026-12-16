@@ -228,23 +228,27 @@
   // ---------------- Media ----------------
 
   let media = null;
-  const can = { nexttrack: false, previoustrack: false };
+  const can = { nexttrack: false, previoustrack: false, seekto: false };
   let last = "";
+  // Actually producing sound or picture: not paused, not finished, and with data to play.
+  const isPlaying = (el) => !el.paused && !el.ended && el.readyState >= 2;
   const report = () => {
     if (!media) return;
     const meta = navigator.mediaSession?.metadata;
-    const art = meta?.artwork?.length ? meta.artwork[meta.artwork.length - 1].src : media.poster || "";
+    const art = meta?.artwork?.length ? meta.artwork[meta.artwork.length - 1].src
+      : media.poster || document.querySelector('meta[property="og:image"]')?.content || "";
     const state = {
-      playing: !media.paused && !media.ended, title: meta?.title || document.title, artist: meta?.artist || location.hostname,
+      playing: isPlaying(media), title: meta?.title || document.title, artist: meta?.artist || location.hostname,
       album: meta?.album || "", art: /^https?:/.test(art) ? art : "", position: media.currentTime || 0,
       duration: Number.isFinite(media.duration) ? media.duration : 0, next: can.nexttrack, previous: can.previoustrack,
       audible: !media.paused && !media.muted && media.volume > 0, gone: !media.isConnected && media.paused,
+      volume: media.muted ? 0 : media.volume,
     };
-    const key = JSON.stringify({ ...state, position: Math.round(state.position / 5) });
+    const key = JSON.stringify({ ...state, position: Math.round(state.position) });
     if (key !== last) { last = key; send("media", { state }); }
   };
   const worthShowing = (el) => !el.muted && (el.duration > 5 || !Number.isFinite(el.duration));
-  for (const name of ["play", "playing", "pause", "ended", "volumechange", "seeked", "emptied", "durationchange"]) {
+  for (const name of ["play", "playing", "pause", "ended", "volumechange", "seeked", "emptied", "durationchange", "loadedmetadata", "timeupdate"]) {
     document.addEventListener(name, (event) => {
       const el = event.target;
       if (!(el instanceof HTMLMediaElement)) return;
@@ -252,20 +256,43 @@
       if (el === media) report();
     }, true);
   }
-  setInterval(() => { if (media && !media.paused) report(); }, 1000);
+  // Players that started before a listener could see them (or inside a swapped-out element):
+  // adopt whichever <video>/<audio> is playing, so a single-page app is picked up too.
+  const scan = () => {
+    if (media && media.isConnected && !media.paused) return;
+    for (const el of document.querySelectorAll("video,audio")) {
+      if (isPlaying(el) && worthShowing(el)) { media = el; return; }
+    }
+  };
+  setInterval(() => { scan(); if (media && !media.paused) report(); }, 1000);
+  // A document that goes away (not into the back/forward cache) must not leave a ghost player behind.
+  addEventListener("pagehide", (event) => {
+    if (media && !event.persisted) send("media", { state: { playing: false, title: "", artist: "", album: "", art: "", position: 0, duration: 0, next: false, previous: false, audible: false, gone: true, volume: 1 } });
+  });
+  // The title and artwork of a track often arrive after its first events.
+  setInterval(() => { if (media) report(); }, 5000);
   document.addEventListener("__MEDIA_EVENT__-has", (event) => {
     const [, action, has] = /^(\w+)([+-])$/.exec(String(event.detail)) || [];
     if (action in can) { can[action] = has === "+"; report(); }
   });
+  // The page's own handler first (it knows its playlist); the element otherwise.
+  const viaPage = (detail) => {
+    let handled = false;
+    const did = () => { handled = true; };
+    document.addEventListener("__MEDIA_EVENT__-did", did);
+    document.dispatchEvent(new CustomEvent("__MEDIA_EVENT__-do", { detail }));
+    document.removeEventListener("__MEDIA_EVENT__-did", did);
+    return handled;
+  };
   handlers.media = (m) => {
-    if (m.do === "next" || m.do === "previous") {
-      document.dispatchEvent(new CustomEvent("__MEDIA_EVENT__-do", { detail: m.do + "track" }));
-      return;
-    }
+    if (m.do === "next" || m.do === "previous") { viaPage(m.do + "track"); return; }
     if (!media) return;
-    if (m.do === "play" || (m.do === "toggle" && media.paused)) media.play().catch(() => {});
-    else if (m.do === "pause" || m.do === "toggle") media.pause();
-    else if (m.do === "seek") media.currentTime = m.to;
+    const play = m.do === "play" || (m.do === "toggle" && media.paused);
+    if (m.do === "volume") media.volume = Math.min(1, Math.max(0, m.to));
+    else if (m.do === "seek") { if (!(can.seekto && viaPage("seekto:" + m.to))) media.currentTime = m.to; }
+    else if (m.do === "stop") { media.pause(); media.currentTime = 0; }
+    else if (play) { if (!viaPage("play")) media.play().catch(() => {}); }
+    else if (m.do === "pause" || m.do === "toggle") { if (!viaPage("pause")) media.pause(); }
   };
 
   // ---------------- Reader ----------------

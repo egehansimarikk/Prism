@@ -185,7 +185,7 @@ fn pick(value: &str, allowed: &[&str]) -> String {
 pub fn launch(id: &str) -> Result<()> {
     let exe = std::env::current_exe().context("cannot find the Prism executable")?;
     std::process::Command::new(exe)
-        .args(["--profile", id])
+        .arg(format!("--profile={id}"))
         .stdin(std::process::Stdio::null())
         .spawn()
         .context("cannot start another Prism")?;

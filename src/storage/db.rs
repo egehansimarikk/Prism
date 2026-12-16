@@ -12,11 +12,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
+/// 7: WebHID grants (`browser_db`).
 /// 6: tab icons (`favicons`, `favicon_db`).
 /// 5: settings, session, site settings, credentials and Chromium extensions (`browser_db`).
 /// 4: New Tab shortcuts (`newtab_pins`, `newtab_hidden`).
 /// 2: userscripts and user styles (`extensions`, `extension_values`).
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS history (

@@ -1,11 +1,15 @@
 [package]
 name = "prism"
-version = "0.2.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A Material You desktop web browser for Linux: Slint chrome over the Chromium Embedded Framework"
-license = "GPL-3.0-or-later"
+description = "A fast, private, Material You web browser for Linux: a Slint interface over an offscreen-rendered Chromium (CEF), with profiles, a built-in content shield and Chrome extension support"
+license = "GPL-3.0-only"
 repository = "https://github.com/egehansimarikk/prism"
+homepage = "https://github.com/egehansimarikk/prism#readme"
+readme = "README.md"
+keywords = ["browser", "chromium", "cef", "slint", "wayland"]
+categories = ["gui", "web-programming"]
 build = "build.rs"
 
 [dependencies]

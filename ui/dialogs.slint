@@ -1,0 +1,134 @@
+// The WebHID device chooser and the "install as app" confirmation.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog } from "theme.slint";
+import { Shell, HidRow } from "state.slint";
+
+component DeviceRow inherits Rectangle {
+    in property <HidRow> entry;
+    in property <bool> selected;
+    callback chosen();
+    height: 56px;
+    border-radius: Theme.shape-md;
+    background: root.selected ? Theme.secondary-container : ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.entry.name + ", " + root.entry.ids;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Icon { y: (parent.height - self.height) / 2; icon: root.entry.blocked ? Icons.warning : Icons.usb; tint: root.entry.blocked ? Theme.error : Theme.on-surface-variant; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.entry.name; overflow: elide; min-width: 0px; color: Theme.on-surface; }
+            Text { text: root.entry.ids + "  ·  " + root.entry.nodes; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+}
+
+export component WebHidPickerDialog inherits Dialog {
+    private property <int> count: Shell.hid-picker.rows.length;
+    private property <HidRow> current: Shell.hid-picker.rows[Shell.hid-selected];
+    private property <bool> blocked: count > 0 && current.blocked;
+    dialog-width: 500px;
+    dialog-height: body.preferred-height;
+    dismiss => { }
+    init => { keys.focus(); }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { Shell.hid-answer(false); return accept; }
+            if (e.text == Key.Return) { Shell.hid-answer(true); return accept; }
+            if (e.text == Key.DownArrow && Shell.hid-selected + 1 < root.count) { Shell.hid-selected += 1; return accept; }
+            if (e.text == Key.UpArrow && Shell.hid-selected > 0) { Shell.hid-selected -= 1; return accept; }
+            reject
+        }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text { text: Shell.hid-picker.site + " wants to connect to a device"; wrap: word-wrap; font-size: 20px; color: Theme.on-surface; }
+            if root.count == 0: Text {
+                height: 64px;
+                text: "No compatible device found. Plug it in; the list updates by itself.";
+                wrap: word-wrap;
+                vertical-alignment: center;
+                color: Theme.on-surface-variant;
+            }
+            if root.count > 0: ScrollView {
+                height: min(4, root.count) * 58px;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for row[i] in Shell.hid-picker.rows: DeviceRow {
+                        entry: row;
+                        selected: i == Shell.hid-selected;
+                        chosen => { Shell.hid-selected = i; }
+                    }
+                }
+            }
+            if root.blocked: Rectangle {
+                border-radius: Theme.shape-md;
+                background: Theme.error-container;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text { text: "Your user may not open this device yet. Run one of these in a terminal: a udev rule keeps access after re-plugging, chmod lasts until then."; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-error-container; }
+                    Text { text: root.current.chmod; wrap: word-wrap; font-family: Theme.mono; font-size: Theme.label-md; color: Theme.on-error-container; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        TonalButton { text: "Copy udev rule"; clicked => { Shell.hid-copy(root.current.udev); } }
+                        TonalButton { text: "Copy chmod"; clicked => { Shell.hid-copy(root.current.chmod); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                TextButton { text: "Cancel"; clicked => { Shell.hid-answer(false); } }
+                FilledButton { text: "Connect"; enabled: root.count > 0 && !root.blocked; clicked => { Shell.hid-answer(true); } }
+            }
+        }
+    }
+}
+
+export component InstallDialog inherits Dialog {
+    dialog-width: 420px;
+    dialog-height: body.preferred-height;
+    dismiss => { Shell.install-answer(false); }
+    init => { name.focus-input(); }
+    FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { Shell.install-answer(false); return accept; }
+            reject
+        }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            Text { text: "Install as app"; font-size: 20px; color: Theme.on-surface; }
+            HorizontalLayout {
+                spacing: 16px;
+                Rectangle {
+                    width: 64px;
+                    height: 64px;
+                    if Shell.install.has-icon: Image { width: parent.width; height: parent.height; source: Shell.install.icon; image-fit: contain; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    name := TextField { placeholder: "App name"; text <=> Shell.install-name; accepted => { Shell.install-answer(true); } }
+                    Text { text: Shell.install.url; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                TextButton { text: "Cancel"; clicked => { Shell.install-answer(false); } }
+                FilledButton { text: "Install"; enabled: Shell.install-name != ""; clicked => { Shell.install-answer(true); } }
+            }
+        }
+    }
+}

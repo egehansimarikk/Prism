@@ -1,7 +1,7 @@
 //! The address bar: what typing suggests and what Enter does.
 
 use super::strip::TabId;
-use super::{App, address, model, on_ui_thread};
+use super::{App, address, model, windows};
 use crate::services::db;
 use crate::storage::db::SuggestionKind;
 use crate::ui::{Popover, Suggestion};
@@ -55,6 +55,7 @@ impl App {
                     .map(|t| Entry { kind: "tab", title: t.label(), url: t.url.clone(), tab: t.id }),
             );
         }
+        let window = self.id;
         self.services.runtime.spawn_blocking(move || {
             let found = db().search_omnibox(&query, LIMIT).unwrap_or_default();
             for s in found {
@@ -63,7 +64,7 @@ impl App {
                     entries.push(Entry { kind, title: if s.title.is_empty() { s.url.clone() } else { s.title }, url: s.url, tab: 0 });
                 }
             }
-            on_ui_thread(move |app| app.show_suggestions(generation, entries));
+            windows::on_window(window, move |app| app.show_suggestions(generation, entries));
         });
     }
 

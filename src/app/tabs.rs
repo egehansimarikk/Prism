@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, Model};
 
 use super::strip::{SavedTab, Tab, TabId};
-use super::{App, Closed, NEW_TAB, address, later, on_ui_thread};
+use super::{App, Closed, NEW_TAB, address, in_browser, later, on_ui_thread};
 use crate::cef_engine::view::{Geometry, ViewKind};
 use crate::cef_engine::{View, ViewId};
 use crate::services;
@@ -107,7 +107,7 @@ impl App {
                 }
                 None => {
                     let Some(url) = self.strip.borrow().get(*id).map(|t| t.url.clone()) else { continue };
-                    let view = View::open(ViewKind::Tab, &url, geometry);
+                    let view = View::open(ViewKind::Tab, &url, geometry, self.id);
                     if let Some(tab) = self.strip.borrow_mut().get_mut(*id) {
                         tab.view = Some(view.clone());
                         tab.loading = true;
@@ -134,6 +134,7 @@ impl App {
             view.set_visible(false);
         }
         *self.shown.borrow_mut() = visible;
+        self.check_picker();
         self.give_focus();
     }
 
@@ -171,6 +172,21 @@ impl App {
     }
 
     pub(super) fn add_tab(&self, mut tab: Tab, active: bool) -> TabId {
+        // An app window has one page; everything else opens in the browser.
+        if self.is_app() && !self.strip.borrow().tabs.is_empty() {
+            tab.opener = None;
+            let id = in_browser(|browser| {
+                if let Some(view) = &tab.view {
+                    view.move_to(browser.id);
+                }
+                let id = browser.add_tab(tab, active);
+                if active {
+                    browser.raise();
+                }
+                id
+            });
+            return id.unwrap_or_default();
+        }
         if tab.icon.is_none() {
             tab.icon = self.icon_of(&tab.url);
         }
@@ -189,7 +205,7 @@ impl App {
 
     fn load_in_background(&self, id: TabId) {
         let Some(url) = self.strip.borrow().get(id).map(|t| t.url.clone()) else { return };
-        let view = View::open(ViewKind::Tab, &url, self.geometry(0));
+        let view = View::open(ViewKind::Tab, &url, self.geometry(0), self.id);
         view.set_visible(false);
         if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
             tab.view = Some(view);
@@ -337,6 +353,7 @@ impl App {
     pub(super) fn forget_view(&self, view: ViewId) {
         self.services.media.forget(view);
         self.services.userscripts.forget(view);
+        crate::hid::bridge::context_gone(view, None);
         self.logins.borrow_mut().remove(&view);
         self.shown.borrow_mut().retain(|v| *v != view);
         self.forget_prompts(view);

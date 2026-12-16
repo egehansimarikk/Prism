@@ -1,20 +1,29 @@
-// Runs in the page's own world: remembers the "next track" and "previous
-// track" handlers a player registers, so that media keys can reach them.
+// Runs in the page's own world: remembers the handlers a player registers with
+// navigator.mediaSession (next, previous, play, pause, seek), so that media
+// keys and the desktop's player controls can reach them.
 (() => {
   const session = navigator.mediaSession;
   if (!session) return;
   const handlers = {};
+  const announced = new Set(["nexttrack", "previoustrack", "seekto", "seekforward", "seekbackward"]);
   const original = MediaSession.prototype.setActionHandler;
   MediaSession.prototype.setActionHandler = function setActionHandler(action, handler) {
     handlers[action] = handler;
-    const name = "__MEDIA_EVENT__";
-    if (action === "nexttrack" || action === "previoustrack") {
-      document.dispatchEvent(new CustomEvent(name + "-has", { detail: action + (handler ? "+" : "-") }));
+    if (announced.has(action)) {
+      document.dispatchEvent(new CustomEvent("__MEDIA_EVENT__-has", { detail: action + (handler ? "+" : "-") }));
     }
     return original.call(this, action, handler);
   };
+  // Detail: "action" or "action:seconds". Answered with `-did` when the page handled it.
   document.addEventListener("__MEDIA_EVENT__-do", (event) => {
-    const handler = handlers[event.detail];
-    if (typeof handler === "function") handler({ action: event.detail });
+    const [action, value] = String(event.detail).split(":");
+    const handler = handlers[action];
+    if (typeof handler !== "function") return;
+    try {
+      handler(value === undefined ? { action } : { action, seekTime: Number(value) });
+      document.dispatchEvent(new CustomEvent("__MEDIA_EVENT__-did"));
+    } catch (_) {
+      // A broken handler must not break the controls; the element is driven directly.
+    }
   });
 })();

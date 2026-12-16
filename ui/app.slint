@@ -2,18 +2,21 @@
 
 import { Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt } from "state.slint";
+import { Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer } from "state.slint";
 import { TabStrip, TabSidebar } from "tabs.slint";
 import { Toolbar, BookmarksBar, FindBar } from "toolbar.slint";
 import { PageArea } from "page.slint";
+import { AppHeader } from "appheader.slint";
+import { WebHidPickerDialog, InstallDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
 
-export { Theme, Icons, Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt }
+export { Theme, Icons, Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Prism";
     title: window-title;
-    icon: @image-url("../assets/icons/prism-512x512.png");
+    in property <image> window-icon: @image-url("../assets/icons/prism-512x512.png");
+    icon: window-icon;
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 640px;
@@ -51,16 +54,17 @@ export component AppWindow inherits Window {
         width: parent.width;
         height: Shell.fullscreen ? 0px : self.preferred-height;
         visible: !Shell.fullscreen;
-        if !Shell.vertical: TabStrip { }
-        toolbar := Toolbar { }
-        if Shell.bookmarks-bar && Shell.bookmarks.length > 0: BookmarksBar { }
+        if !Shell.vertical && !Shell.app-mode: TabStrip { }
+        if Shell.app-mode: AppHeader { }
+        toolbar := Toolbar { visible: !Shell.app-mode; height: Shell.app-mode ? 0px : self.natural-height; }
+        if Shell.bookmarks-bar && Shell.bookmarks.length > 0 && !Shell.app-mode: BookmarksBar { }
     }
     HorizontalLayout {
         x: 0;
         y: bar.height;
         width: parent.width;
         height: parent.height - bar.height;
-        if Shell.vertical && !Shell.fullscreen: TabSidebar { }
+        if Shell.vertical && !Shell.fullscreen && !Shell.app-mode: TabSidebar { }
         pages := PageArea { horizontal-stretch: 1; }
     }
     find := FindBar { visible: Shell.find-open; x: parent.width - self.width - 24px; y: bar.height + 8px; }
@@ -69,8 +73,10 @@ export component AppWindow inherits Window {
         width: parent.width;
         height: parent.height;
         bar: bar.height;
-        omnibox-x: toolbar.omnibox-x;
+        omnibox-x: Shell.app-mode ? 180px : toolbar.omnibox-x;
         omnibox-width: toolbar.omnibox-width;
     }
+    if Shell.hid-picker.visible: WebHidPickerDialog { width: root.width; height: root.height; }
+    if Shell.install.visible: InstallDialog { width: root.width; height: root.height; }
     if Shell.prompt.visible: PromptDialog { width: root.width; height: root.height; }
 }

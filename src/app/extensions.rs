@@ -70,7 +70,7 @@ impl App {
         match entry.popup_url() {
             Some(url) => {
                 let geometry = Geometry { width: 360, height: 200, scale: self.ui.window().scale_factor() };
-                let view = View::open(ViewKind::ExtensionPopup, &url, geometry);
+                let view = View::open(ViewKind::ExtensionPopup, &url, geometry, self.id);
                 *self.popup.borrow_mut() = Some(view);
                 self.popup_size(360, 200);
                 self.shell().set_popover(Popover::Extension);

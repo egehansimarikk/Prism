@@ -78,7 +78,7 @@ pub fn received(view: &View, origin: Origin, body: Value) {
                 }
             });
         }
-        Message::Rejected => crate::app::on_ui_thread(move |app| app.cookies_rejected(view.id)),
+        Message::Rejected => crate::app::on_view(view.id, move |app| app.cookies_rejected(view.id)),
         Message::LoginForm | Message::LoginFocus { .. } => {
             let rect = match message {
                 Message::LoginFocus { rect } if top => Some(rect),
@@ -89,13 +89,13 @@ pub fn received(view: &View, origin: Origin, body: Value) {
                 let Some(site) = origin_of(&url).filter(|_| services.config().passwords.autofill) else { return };
                 let accounts = services.vault.accounts(&db(), Some(&site)).unwrap_or_default();
                 if !accounts.is_empty() {
-                    crate::app::on_ui_thread(move |app| app.logins_available(view.id, origin, site, accounts, rect, focused));
+                    crate::app::on_view(view.id, move |app| app.logins_available(view.id, origin, site, accounts, rect, focused));
                 }
             });
         }
-        Message::LoginBlur => crate::app::on_ui_thread(move |app| app.login_field_left(view.id)),
+        Message::LoginBlur => crate::app::on_view(view.id, move |app| app.login_field_left(view.id)),
         Message::LoginUser { username } => {
-            crate::app::on_ui_thread(move |app| app.login_user_seen(view.id, username));
+            crate::app::on_view(view.id, move |app| app.login_user_seen(view.id, username));
         }
         Message::LoginSubmit { username, password } => {
             let Some(site) = origin_of(&url).filter(|_| services.config().passwords.offer_to_save) else { return };
@@ -103,7 +103,7 @@ pub fn received(view: &View, origin: Origin, body: Value) {
                 return;
             }
             let login = Login { origin: site, username, password };
-            crate::app::on_ui_thread(move |app| app.login_submitted(view.id, login));
+            crate::app::on_view(view.id, move |app| app.login_submitted(view.id, login));
         }
         Message::Media { state } => services.media.update(&view, origin, state),
         Message::Store | Message::StoreInstall { .. } | Message::StoreRemove { .. } => {
@@ -145,5 +145,54 @@ mod tests {
         assert!(matches!(parse(r#"{"t":"login-submit","username":"a","password":"b"}"#), Ok(Message::LoginSubmit { .. })));
         assert!(matches!(parse(r#"{"t":"login-focus","rect":[1,2.5,3,4]}"#), Ok(Message::LoginFocus { .. })));
         assert!(parse(r#"{"t":"format-disk"}"#).is_err());
+    }
+
+    /// The exact shape `content.js` sends for a playing YouTube tab.
+    #[test]
+    fn media_payload_from_the_page_parses() {
+        let payload = r#"{"t":"media","top":true,"url":"https://www.youtube.com/watch?v=x","state":{"playing":true,"title":"Song","artist":"Band","album":"","art":"https://i.ytimg.com/vi/x/hq.jpg","position":12.5,"duration":212,"next":true,"previous":false,"audible":true,"gone":false,"volume":1}}"#;
+        let Ok(Message::Media { state }) = serde_json::from_str::<Message>(payload) else { panic!("not a media message") };
+        assert!(state.playing && state.audible && state.next);
+        assert_eq!((state.title.as_str(), state.artist.as_str(), state.duration), ("Song", "Band", 212.0));
+    }
+
+    /// A raw `media` message, as `content.js` sends it over the binding, ends up as
+    /// `PlaybackStatus = "Playing"` on the session bus.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn playing_message_reaches_the_session_bus() {
+        let media: &'static crate::media::Media = Box::leak(Box::default());
+        tokio::spawn(async move {
+            if let Err(err) = media.serve_as(&format!("org.mpris.MediaPlayer2.prism.instance{}.content", std::process::id())).await {
+                eprintln!("mpris test server stopped: {err}");
+            }
+        });
+        let name = format!("org.mpris.MediaPlayer2.prism.instance{}.content", std::process::id());
+        let client = zbus::Connection::session().await.expect("session bus");
+        let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
+        let bus_name: zbus::names::BusName = name.as_str().try_into().unwrap();
+        for _ in 0..50 {
+            if dbus.name_has_owner(bus_name.clone()).await.unwrap() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let player = zbus::proxy::Builder::<zbus::Proxy>::new(&client)
+            .destination(name.as_str()).unwrap()
+            .path("/org/mpris/MediaPlayer2").unwrap()
+            .interface("org.mpris.MediaPlayer2.Player").unwrap()
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build().await.unwrap();
+        assert_eq!(player.get_property::<String>("PlaybackStatus").await.unwrap(), "Stopped");
+
+        let body: Value = serde_json::from_str(r#"{"t":"media","top":true,"url":"https://www.youtube.com/watch?v=x","state":{"playing":true,"title":"Song","artist":"Band","album":"","art":"","position":1,"duration":212,"next":false,"previous":false,"audible":true,"gone":false,"volume":1}}"#).unwrap();
+        let Ok(Message::Media { state }) = serde_json::from_value::<Message>(body) else { panic!("not a media message") };
+        media.apply(3, None, Origin { session: None, context: 9 }, state);
+        assert_eq!(player.get_property::<String>("PlaybackStatus").await.unwrap(), "Playing");
+
+        // The same document going away takes the session with it.
+        let gone: Value = serde_json::from_str(r#"{"t":"media","state":{"playing":false,"title":"","artist":"","album":"","art":"","position":0,"duration":0,"next":false,"previous":false,"audible":false,"gone":true,"volume":1}}"#).unwrap();
+        let Ok(Message::Media { state }) = serde_json::from_value::<Message>(gone) else { panic!("not a media message") };
+        media.apply(3, None, Origin { session: None, context: 9 }, state);
+        assert_eq!(player.get_property::<String>("PlaybackStatus").await.unwrap(), "Stopped");
     }
 }

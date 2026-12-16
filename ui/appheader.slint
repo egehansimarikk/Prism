@@ -1,0 +1,63 @@
+// The header of an installed app's window, in place of tabs and toolbar.
+import { Theme, Icons, Icon, IconButton, LinearProgress } from "theme.slint";
+import { Shell, Popover } from "state.slint";
+
+export component AppHeader inherits Rectangle {
+    height: 48px;
+    background: Theme.surface;
+    private property <length> top: (self.height - 36px) / 2;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 4px;
+        Rectangle {
+            width: 24px;
+            if Shell.app-has-icon: Image { y: (parent.height - self.height) / 2; width: 24px; height: 24px; source: Shell.app-icon; image-fit: contain; }
+            if !Shell.app-has-icon: Icon { y: (parent.height - self.height) / 2; icon: Icons.globe; }
+        }
+        Text { text: Shell.app-name; max-width: 220px; overflow: elide; vertical-alignment: center; font-size: Theme.title-md; font-weight: 600; color: Theme.on-surface; }
+        Rectangle { width: 4px; }
+        IconButton { y: root.top; size: 36px; icon: Icons.back; tooltip: "Back (Alt+←)"; enabled: Shell.can-back; clicked => { Shell.command("back"); } }
+        IconButton { y: root.top; size: 36px; icon: Icons.forward; tooltip: "Forward (Alt+→)"; enabled: Shell.can-forward; clicked => { Shell.command("forward"); } }
+        IconButton { y: root.top; size: 36px; icon: Shell.loading ? Icons.close : Icons.reload; tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)"; clicked => { Shell.command(Shell.loading ? "stop" : "reload"); } }
+        // Which site is really shown, and how it is connected.
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 30px;
+            horizontal-stretch: 0;
+            border-radius: 15px;
+            background: origin-ta.has-hover || Shell.popover == Popover.site ? Theme.surface-container-highest : Theme.surface-container-high;
+            accessible-role: button;
+            accessible-label: "Site information and permissions";
+            accessible-action-default => { Shell.command("site-info"); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 6px;
+                Icon { y: (parent.height - self.height) / 2; size: 14px; icon: Shell.secure ? Icons.lock : Icons.warning; tint: Shell.secure ? Theme.success : Theme.error; }
+                Text { text: Shell.app-origin; max-width: 260px; overflow: elide; vertical-alignment: center; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+            }
+            origin-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
+        }
+        Rectangle { horizontal-stretch: 1; min-width: 0px; }
+        if Shell.hid-active != "": IconButton { y: root.top; size: 36px; icon: Icons.usb; selected: true; tooltip: "Connected: " + Shell.hid-active; clicked => { Shell.command("site-info"); } }
+        if Shell.media.length > 0: IconButton { y: root.top; size: 36px; icon: Icons.music; tooltip: "Media"; selected: Shell.popover == Popover.media; clicked => { Shell.command("media"); } }
+        if Shell.downloads-active > 0: IconButton { y: root.top; size: 36px; icon: Icons.download; tooltip: "Downloads"; selected: Shell.popover == Popover.downloads; clicked => { Shell.command("downloads"); } }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: Shell.blocked > 0 ? count.preferred-width + 40px : 36px;
+            height: 32px;
+            border-radius: 16px;
+            background: shield-ta.has-hover ? Theme.on-surface.with-alpha(0.08) : transparent;
+            accessible-role: button;
+            accessible-label: "Blocking: " + Shell.blocked + " on this page";
+            accessible-action-default => { Shell.command("site-info"); }
+            Icon { x: 9px; size: 18px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface.with-alpha(0.38); }
+            count := Text { x: 31px; height: parent.height; visible: Shell.blocked > 0; text: Shell.blocked; vertical-alignment: center; font-size: Theme.label-md; font-weight: 600; color: Theme.on-surface-variant; }
+            shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
+        }
+        IconButton { y: root.top; size: 36px; icon: Icons.open-external; tooltip: "Open in Prism"; clicked => { Shell.command("open-in-browser"); } }
+        IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; clicked => { Shell.command("menu"); } }
+    }
+    if Shell.loading: LinearProgress { x: 0; y: parent.height - 2px; width: parent.width; height: 2px; progress: Shell.progress; }
+}

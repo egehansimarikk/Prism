@@ -49,6 +49,8 @@ pub struct Inner {
     /// The http address an automatic https upgrade started from.
     pub upgraded_from: Mutex<Option<String>>,
     pub hardware: bool,
+    /// The window that shows the page.
+    window: AtomicU32,
     /// A `Frame` event is already on its way to the UI.
     pub frame_pending: AtomicBool,
     pub dragging: Mutex<Option<DragData>>,
@@ -83,12 +85,12 @@ pub struct Geometry {
 }
 
 impl View {
-    fn allocate(kind: ViewKind, geometry: Geometry, start_url: Option<String>) -> Self {
+    fn allocate(kind: ViewKind, geometry: Geometry, window: u32, start_url: Option<String>) -> Self {
         Self(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             kind,
-            surface: Surface::default(),
-            popup: Surface::default(),
+            surface: Surface::for_window(window),
+            popup: Surface::for_window(window),
             popup_rect: Mutex::default(),
             browser: Mutex::default(),
             url: Mutex::new(start_url.clone().unwrap_or_default()),
@@ -96,6 +98,7 @@ impl View {
             blocked: AtomicU32::new(0),
             upgraded_from: Mutex::default(),
             hardware: hardware_usable(),
+            window: AtomicU32::new(window),
             frame_pending: AtomicBool::new(false),
             dragging: Mutex::default(),
             width: AtomicI32::new(geometry.width.max(1)),
@@ -108,8 +111,8 @@ impl View {
 
     /// Open a page. Nothing is loaded until the content bridge is in place, so
     /// even the first document runs with it.
-    pub fn open(kind: ViewKind, url: &str, geometry: Geometry) -> Self {
-        let view = Self::allocate(kind, geometry, Some(url.to_string()));
+    pub fn open(kind: ViewKind, url: &str, geometry: Geometry, window: u32) -> Self {
+        let view = Self::allocate(kind, geometry, window, Some(url.to_string()));
         let created = view.clone();
         on_ui(move || {
             let ok = browser_host_create_browser(
@@ -129,7 +132,14 @@ impl View {
 
     /// The view of a window a page is opening (`window.open`); CEF creates its browser.
     pub fn for_popup(opener: &View) -> Self {
-        Self::allocate(ViewKind::Tab, opener.geometry(), None)
+        Self::allocate(ViewKind::Tab, opener.geometry(), opener.window.load(Ordering::Relaxed), None)
+    }
+
+    /// Show the page in another window from the next frame on.
+    pub fn move_to(&self, window: u32) {
+        self.window.store(window, Ordering::Relaxed);
+        self.surface.set_window(window);
+        self.popup.set_window(window);
     }
 
     pub fn window_info(&self) -> WindowInfo {

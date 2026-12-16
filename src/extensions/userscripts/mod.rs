@@ -205,7 +205,7 @@ impl Userscripts {
                     return Err(("error", "Only web addresses can be opened.".into()));
                 }
                 let opener = view.id;
-                crate::app::on_ui_thread(move |app| app.open_tab_from(opener, &url, true));
+                crate::app::on_view(opener, move |app| app.open_tab_from(opener, &url, true));
                 Ok(json!({ "ok": true }))
             }
             GmRequest::Menu { id: command, caption } => {

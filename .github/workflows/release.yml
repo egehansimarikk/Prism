@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The CEF runtime (~1.5 GB unpacked) is downloaded here by the build and bundled into every package.
+  CEF_PATH: ${{ github.workspace }}/target/cef
+
+jobs:
+  build:
+    name: Build packages
+    # Oldest LTS runner: the binary then runs on any distribution with glibc 2.35 or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "Packaging Prism $version"
+
+      - name: Lint packaging scripts
+        run: shellcheck scripts/*.sh packaging/portable/*.sh packaging/prism.install
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config clang rpm zstd \
+            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev \
+            libnss3-dev libnspr4-dev libatk1.0-dev libatk-bridge2.0-dev libatspi2.0-dev libcups2-dev \
+            libgbm-dev libdrm-dev libpango1.0-dev libcairo2-dev libasound2-dev libxcomposite-dev \
+            libxdamage-dev libxrandr-dev libxfixes-dev libxext-dev libglib2.0-dev libdbus-1-dev \
+            libudev-dev libexpat1-dev libgl1-mesa-dev libegl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache the CEF runtime
+        uses: actions/cache@v4
+        with:
+          path: target/cef
+          key: cef-${{ runner.os }}-${{ hashFiles('build.rs', 'Cargo.lock') }}
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Stage the binary and the CEF runtime
+        run: scripts/package-stage.sh target/stage
+
+      - name: Build the portable tarball
+        run: scripts/build-tarball.sh target/stage "${{ steps.version.outputs.version }}" dist
+
+      - name: Build the .deb
+        run: scripts/build-deb.sh target/stage "${{ steps.version.outputs.version }}" dist
+
+      - name: Build the .rpm
+        run: scripts/build-rpm.sh target/stage "${{ steps.version.outputs.version }}" dist
+
+      - name: Build the Arch package
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work archlinux:latest \
+            bash scripts/build-arch.sh "dist/prism-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz" \
+              "${{ steps.version.outputs.version }}" /work/dist
+          sudo chown -R "$(id -u):$(id -g)" dist
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          rm -rf .prism-*
+          sha256sum -- *.tar.gz *.deb *.rpm *.pkg.tar.zst PKGBUILD >SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prism-linux-packages
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prism-linux-packages
+          path: dist
+
+      - name: Write release notes header
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          version=${TAG#v}
+          cat >notes.md <<NOTES
+          ## Prism ${version}
+
+          A fast, private, Material You web browser for Linux. Every package bundles the Chromium (CEF) runtime.
+
+          ### Install
+
+          | Distribution | Package | Command |
+          |---|---|---|
+          | Debian, Ubuntu, PikaOS | \`prism_${version}_amd64.deb\` | \`sudo apt install ./prism_${version}_amd64.deb\` |
+          | Fedora, Kōon OS, RHEL | \`prism-${version}-1.x86_64.rpm\` | \`sudo dnf install ./prism-${version}-1.x86_64.rpm\` |
+          | Arch Linux | \`prism-${version}-1-x86_64.pkg.tar.zst\` | \`sudo pacman -U prism-${version}-1-x86_64.pkg.tar.zst\` |
+          | Arch Linux (build it yourself) | \`PKGBUILD\` | \`makepkg -si\` |
+          | Any distribution | \`prism-${version}-linux-x86_64.tar.gz\` | unpack, then run \`./prism\` or \`./install.sh\` |
+
+          Verify downloads with \`sha256sum -c --ignore-missing SHA256SUMS.txt\`.
+
+          ### What's changed
+
+          NOTES
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/prism-*-linux-x86_64.tar.gz
+            dist/prism_*_amd64.deb
+            dist/prism-*-1.x86_64.rpm
+            dist/prism-*-1-x86_64.pkg.tar.zst
+            dist/PKGBUILD
+            dist/SHA256SUMS.txt

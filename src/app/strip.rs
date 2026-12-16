@@ -50,6 +50,8 @@ pub struct Tab {
     pub fullscreen: bool,
     pub blocked_popup: Option<String>,
     pub readable: bool,
+    /// The page links a Web App Manifest.
+    pub manifest: bool,
     pub certificate: Option<Certificate>,
     pub status: String,
     /// A user name typed on the first page of a two-page sign-in.
@@ -99,6 +101,7 @@ impl Tab {
             fullscreen: false,
             blocked_popup: None,
             readable: false,
+            manifest: false,
             certificate: None,
             status: String::new(),
             login_user: String::new(),

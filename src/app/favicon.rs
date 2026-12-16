@@ -1,11 +1,13 @@
 //! Tab icons: the cached icon of an origin, fetching the one a page advertises
 //! (see `system::tab_icons`), and keeping the tab's icon state in step.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
-use super::{App, on_ui_thread};
+use super::{App, on_view};
 use crate::cef_engine::ViewId;
 use crate::services;
 use crate::storage::db::now;
@@ -15,6 +17,35 @@ use crate::system::{favicons, tab_icons};
 const FRESH_SECS: i64 = 7 * 24 * 3600;
 /// Time allowed for one candidate, on top of the client's own timeouts.
 const ATTEMPT: Duration = Duration::from_secs(12);
+
+/// Origins whose stored icon is being renewed in the background.
+static RENEWING: std::sync::LazyLock<Mutex<HashSet<String>>> = std::sync::LazyLock::new(Mutex::default);
+
+/// What a navigation does to the icon of the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IconPlan {
+    /// Same origin: the icon on the tab stays (single-page apps never advertise it again).
+    Keep,
+    /// Another origin whose icon is known: show it at once.
+    Cached,
+    /// Another origin, nothing known: the globe until the page's icon arrives.
+    Reset,
+}
+
+pub(super) fn icon_plan(before: &str, after: &str, cached: bool) -> IconPlan {
+    let origin = tab_icons::origin_of(after);
+    if origin.is_some() && origin == tab_icons::origin_of(before) {
+        IconPlan::Keep
+    } else if cached {
+        IconPlan::Cached
+    } else {
+        IconPlan::Reset
+    }
+}
+
+pub(super) fn is_stale(fetched_at: i64, now: i64) -> bool {
+    now - fetched_at >= FRESH_SECS
+}
 
 fn image_of(rgba: &[u8]) -> Option<slint::Image> {
     let size = tab_icons::SIZE;
@@ -32,6 +63,27 @@ impl App {
         let icon = image_of(&stored.rgba)?;
         self.tab_icons.borrow_mut().insert(origin, icon.clone());
         Some(icon)
+    }
+
+    /// A tab moved to another origin with a known icon: look it up again if it is old.
+    pub(super) fn renew_stale_icon(&self, view: ViewId, url: &str) {
+        let Some(origin) = tab_icons::origin_of(url) else { return };
+        let host = services::host_of(url);
+        if !RENEWING.lock().unwrap_or_else(|e| e.into_inner()).insert(origin.clone()) {
+            return;
+        }
+        services::get().runtime.spawn(async move {
+            let stored = services::db().favicon(&origin).ok().flatten();
+            if let Some(stored) = stored.filter(|s| is_stale(s.fetched_at, now())) {
+                // A failed attempt keeps the old icon; it is tried again at the next visit.
+                if let Ok(Ok(rgba)) = tokio::time::timeout(ATTEMPT, tab_icons::fetch(&stored.icon_url, &host)).await {
+                    drop(services::db().put_favicon(&origin, &stored.icon_url, &rgba));
+                    let origin = origin.clone();
+                    on_view(view, move |app| app.icon_ready(view, &origin, &rgba));
+                }
+            }
+            RENEWING.lock().unwrap_or_else(|e| e.into_inner()).remove(&origin);
+        });
     }
 
     /// The page advertised its icons.
@@ -68,8 +120,8 @@ impl App {
         self.sync_tabs();
         services::get().runtime.spawn(async move {
             let stored = services::db().favicon(&origin).ok().flatten();
-            if stored.is_some_and(|s| s.icon_url == candidates[0] && now() - s.fetched_at < FRESH_SECS) {
-                on_ui_thread(move |app| app.icon_settled(view, &origin));
+            if stored.is_some_and(|s| s.icon_url == candidates[0] && !is_stale(s.fetched_at, now())) {
+                on_view(view, move |app| app.icon_settled(view, &origin));
                 return;
             }
             for url in candidates.iter().take(tab_icons::MAX_ATTEMPTS) {
@@ -82,14 +134,14 @@ impl App {
                     let host = host.clone();
                     drop(tokio::task::spawn_blocking(move || favicons::store(&favicons::cache_dir(), &host, &png)).await);
                 }
-                on_ui_thread(move |app| app.icon_ready(view, &origin, &rgba));
+                on_view(view, move |app| app.icon_ready(view, &origin, &rgba));
                 return;
             }
-            on_ui_thread(move |app| app.icon_settled(view, &origin));
+            on_view(view, move |app| app.icon_settled(view, &origin));
         });
     }
 
-    fn icon_ready(&self, view: ViewId, origin: &str, rgba: &[u8]) {
+    pub(super) fn icon_ready(&self, view: ViewId, origin: &str, rgba: &[u8]) {
         let Some(icon) = image_of(rgba) else { return };
         self.tab_icons.borrow_mut().insert(origin.to_string(), icon.clone());
         let mut host = None;
@@ -110,11 +162,49 @@ impl App {
 
     /// No (new) icon came: stop showing the globe.
     fn icon_settled(&self, view: ViewId, origin: &str) {
+        let known = self.stored_tab_icon(&format!("{origin}/"));
         self.tab_of(view, |t| {
             if tab_icons::origin_of(&t.url).as_deref() == Some(origin) {
                 t.icon_pending = false;
+                if t.icon.is_none() {
+                    t.icon = known;
+                }
             }
         });
         self.sync_tabs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_origin_keeps_the_icon() {
+        // YouTube's single-page navigation never advertises the icon again.
+        let home = "https://www.youtube.com/";
+        assert_eq!(icon_plan(home, "https://www.youtube.com/watch?v=abc", false), IconPlan::Keep);
+        assert_eq!(icon_plan(home, "https://www.youtube.com/@channel/videos#x", true), IconPlan::Keep);
+    }
+
+    #[test]
+    fn another_origin_uses_the_cache_at_once() {
+        let from = "https://www.youtube.com/watch?v=abc";
+        assert_eq!(icon_plan(from, "https://music.youtube.com/", true), IconPlan::Cached);
+        assert_eq!(icon_plan("about:blank", "https://www.youtube.com/", true), IconPlan::Cached);
+        assert_eq!(icon_plan("https://a.test/", "http://a.test/", true), IconPlan::Cached, "scheme is part of the origin");
+        assert_eq!(icon_plan("https://a.test/", "https://a.test:8443/", true), IconPlan::Cached, "so is the port");
+    }
+
+    #[test]
+    fn unknown_origin_falls_back_to_the_globe() {
+        assert_eq!(icon_plan("https://a.test/", "https://b.test/", false), IconPlan::Reset);
+        assert_eq!(icon_plan("prism://newtab/", "prism://settings/", false), IconPlan::Reset);
+    }
+
+    #[test]
+    fn icons_older_than_a_week_are_renewed() {
+        assert!(!is_stale(1_000, 1_000 + FRESH_SECS - 1));
+        assert!(is_stale(1_000, 1_000 + FRESH_SECS));
     }
 }

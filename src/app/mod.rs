@@ -1,17 +1,19 @@
-//! The window's controller. Lives on the Slint thread; other threads reach it
-//! through [`on_ui_thread`].
+//! A window's controller. Lives on the Slint thread; other threads reach it
+//! through [`on_ui_thread`] and [`on_view`] (see `windows`).
 //!
 //! Rule for the `RefCell`s: borrow, copy out what is needed, release, and only
 //! then talk to the UI or to another part of the app.
 
 mod address;
 pub mod api;
+mod apps;
 mod bookmarks;
 mod capture;
 mod commands;
 mod engine_events;
 mod extensions;
 mod favicon;
+mod hid;
 mod input;
 pub mod internal;
 mod logins;
@@ -23,14 +25,15 @@ mod scripts;
 mod strip;
 mod tabs;
 mod window_state;
+mod windows;
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use slint::private_unstable_api::re_exports::MouseCursorInner;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -41,9 +44,12 @@ use crate::services::{self, Services};
 use crate::system::tab_icons;
 use crate::storage::db::Database;
 use crate::ui::{AppWindow, Frame, Pane, Popover, Shell, TabRow, Theme};
+use crate::webapps::WebApp;
 
 pub use engine_events::on_engine_event;
 pub use extensions::confirm_extension;
+pub use windows::{on_every_window, on_ui_thread, on_view};
+use windows::later;
 use strip::{Strip, Tab, TabId};
 
 pub const NEW_TAB: &str = "prism://newtab/";
@@ -53,7 +59,9 @@ const SPLIT_KEY: &str = "split_ratio";
 const EXTENSION_WAIT: Duration = Duration::from_secs(3);
 
 thread_local! {
-    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
+    /// Installed extensions are running; windows opened later need not wait.
+    static EXTENSIONS_READY: Cell<bool> = const { Cell::new(false) };
+    static NEXT_WINDOW: Cell<u32> = const { Cell::new(1) };
 }
 
 type Write = Box<dyn FnOnce(&Database) + Send>;
@@ -68,6 +76,12 @@ struct Closed {
 type ToastAction = Box<dyn FnOnce(&App)>;
 
 pub struct App {
+    id: u32,
+    /// Set for the window of an installed app.
+    app: Option<WebApp>,
+    picker: RefCell<Option<hid::Picking>>,
+    offer: RefCell<apps::Offer>,
+    dialog_number: Cell<u32>,
     ui: AppWindow,
     services: &'static Services,
     strip: RefCell<Strip>,
@@ -109,25 +123,6 @@ pub struct App {
     writer: mpsc::Sender<Write>,
 }
 
-/// Run `f` with the app; does nothing outside the UI thread or before start-up.
-fn with_app<T>(f: impl FnOnce(&App) -> T) -> Option<T> {
-    let app = APP.with(|a| a.get().cloned())?;
-    Some(f(&app))
-}
-
-pub fn on_ui_thread(f: impl FnOnce(&App) + Send + 'static) {
-    let _ = slint::invoke_from_event_loop(move || {
-        with_app(f);
-    });
-}
-
-/// Run `f` once the current event is finished.
-fn later(delay: Duration, f: impl FnOnce(&App) + 'static) {
-    slint::Timer::single_shot(delay, move || {
-        with_app(f);
-    });
-}
-
 pub fn notify_error(message: String) {
     eprintln!("prism: {message}");
     on_ui_thread(move |app| app.error(&message));
@@ -136,7 +131,9 @@ pub fn notify_error(message: String) {
 /// Every open page.
 pub async fn tab_views() -> Vec<View> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    on_ui_thread(move |app| drop(tx.send(app.views())));
+    let _ = slint::invoke_from_event_loop(move || {
+        drop(tx.send(windows::all().iter().flat_map(|app| app.views()).collect::<Vec<_>>()));
+    });
     rx.await.unwrap_or_default()
 }
 
@@ -167,8 +164,23 @@ fn rgb(hex: &str) -> slint::Color {
     crate::config::parse_hex_color(hex).map_or(slint::Color::from_rgb_u8(0x67, 0x50, 0xa4), |(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
 }
 
-/// Create the window. The engine must be running.
-pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWindow> {
+/// What a new window shows.
+pub enum Start {
+    /// The full browser, with an address from the command line.
+    Browser(Option<String>),
+    /// One site, as an installed app.
+    App(String),
+}
+
+/// Open a window and show it. The engine must be running.
+pub fn create(services: &'static Services, start: Start) -> Result<()> {
+    let (url, app) = match start {
+        Start::Browser(url) => (url, None),
+        Start::App(url) => (None, Some(apps::app_for(&url))),
+    };
+    // Wayland app_id / X11 class, read when the window is made: matches the desktop entry.
+    let app_id = app.as_ref().map_or(crate::system::desktop::APP_ID, |a| a.id.as_str());
+    slint::set_xdg_app_id(app_id).context("cannot set the application id")?;
     let ui = AppWindow::new()?;
     let (writer, jobs) = mpsc::channel::<Write>();
     std::thread::Builder::new().name("prism-db".into()).spawn(move || {
@@ -176,7 +188,15 @@ pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWin
             job(&services::db());
         }
     })?;
-    let app = Rc::new(App {
+    let id = NEXT_WINDOW.get();
+    NEXT_WINDOW.set(id + 1);
+    let extensions_ready = EXTENSIONS_READY.get() || services.extensions.entries().iter().all(|e| !e.record.enabled);
+    let window = Rc::new(App {
+        id,
+        app,
+        picker: RefCell::default(),
+        offer: RefCell::default(),
+        dialog_number: Cell::new(0),
         ui: ui.clone_strong(),
         services,
         strip: RefCell::default(),
@@ -202,7 +222,7 @@ pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWin
         system_dark: Cell::new(None),
         update: RefCell::default(),
         gl_ready: Cell::new(false),
-        extensions_ready: Cell::new(services.extensions.entries().iter().all(|e| !e.record.enabled)),
+        extensions_ready: Cell::new(extensions_ready),
         ready: Cell::new(false),
         session_pending: Cell::new(false),
         quitting: Cell::new(false),
@@ -210,44 +230,135 @@ pub fn create(services: &'static Services, url: Option<String>) -> Result<AppWin
         geometry_timer: slint::Timer::default(),
         writer,
     });
-    APP.with(|a| drop(a.set(app.clone())));
+    windows::add(window.clone());
+    windows::enter(&window, |app| app.set_up())?;
+    Ok(())
+}
 
-    app.restore_geometry();
-    let shell = app.shell();
-    shell.set_tabs(app.rows.clone().into());
-    shell.set_panes(app.panes.clone().into());
-    shell.set_frames(app.frames.clone().into());
-    if let Some(ratio) = services::db().setting(SPLIT_KEY).ok().flatten().and_then(|r| r.parse::<f32>().ok()) {
-        shell.set_split_ratio(ratio.clamp(0.2, 0.8));
+/// Show an app's window, or bring the open one to the front.
+pub fn open_app_window(url: &str) {
+    if let Some(open) = windows::all().into_iter().find(|a| a.app.as_ref().is_some_and(|a| a.url == url)) {
+        windows::enter(&open, App::raise);
+        return;
     }
-    shell.set_vertical_width(services.config().appearance.vertical_tabs_width as f32);
-    app.connect_ui();
-    app.apply_config(&services.config());
-    app.restore_session();
-    app.refresh_bookmarks();
-    app.refresh_downloads();
-    app.refresh_profile();
-    app.watch_system_theme();
-    app.check_for_updates();
+    if let Err(err) = create(services::get(), Start::App(url.to_string())) {
+        notify_error(format!("The app could not be opened: {err:#}"));
+    }
+}
 
-    if let Err(err) = ui.window().set_rendering_notifier(|state, _| match state {
-        slint::RenderingState::RenderingSetup => {
-            surface::init_shared_context();
-            later(Duration::ZERO, App::graphics_ready);
+/// Run `f` in the full browser window, opening one if there is none.
+fn in_browser<T>(f: impl FnOnce(&App) -> T) -> Option<T> {
+    let browser = || windows::all().into_iter().find(|a| !a.is_app());
+    if browser().is_none()
+        && let Err(err) = create(services::get(), Start::Browser(None))
+    {
+        notify_error(format!("Prism's window could not be opened: {err:#}"));
+    }
+    let browser = browser()?;
+    Some(windows::enter(&browser, f))
+}
+
+/// Another `prism` was started for this profile.
+fn relaunched(mut args: Vec<String>, app: Option<String>) {
+    if let Some(url) = app {
+        match crate::webapps::app_url(&url) {
+            Ok(url) => open_app_window(&url),
+            Err(err) => notify_error(format!("{err:#}")),
         }
-        slint::RenderingState::RenderingTeardown => {}
-        _ => {}
-    }) {
-        eprintln!("prism: pages are drawn from memory: {err}");
-        surface::init_without_gl();
-        later(Duration::ZERO, App::graphics_ready);
+        return;
     }
-    Ok(ui)
+    // `--profile name` given apart arrives as a loose argument.
+    let profile = services::get().profile();
+    if let Some(at) = args.iter().position(|a| *a == profile.id || a.eq_ignore_ascii_case(&profile.name)) {
+        args.remove(at);
+    }
+    let was_open = windows::all().iter().any(|a| !a.is_app());
+    in_browser(|browser| {
+        if args.is_empty() && was_open {
+            browser.new_tab();
+        }
+        for url in args {
+            if browser.ready.get() { browser.open_typed(&url) } else { browser.waiting_urls.borrow_mut().push(url) }
+        }
+        browser.raise();
+    });
 }
 
 impl App {
     fn shell(&self) -> Shell<'_> {
         self.ui.global::<Shell>()
+    }
+
+    pub(super) fn is_app(&self) -> bool {
+        self.app.is_some()
+    }
+
+    fn owns(&self, view: ViewId) -> bool {
+        self.popup.borrow().as_ref().is_some_and(|p| p.id == view) || self.strip.borrow_mut().by_view(view).is_some()
+    }
+
+    /// Whether the page is in front of the person.
+    fn is_shown(&self, view: ViewId) -> bool {
+        self.shown.borrow().contains(&view)
+    }
+
+    /// A dialog that takes the keyboard is open.
+    fn modal(&self) -> bool {
+        let shell = self.shell();
+        shell.get_prompt().visible || shell.get_hid_picker().visible || shell.get_install().visible
+    }
+
+    /// The new window's contents.
+    fn set_up(&self) -> Result<()> {
+        self.restore_geometry();
+        let shell = self.shell();
+        shell.set_tabs(self.rows.clone().into());
+        shell.set_panes(self.panes.clone().into());
+        shell.set_frames(self.frames.clone().into());
+        if let Some(ratio) = services::db().setting(SPLIT_KEY).ok().flatten().and_then(|r| r.parse::<f32>().ok()) {
+            shell.set_split_ratio(ratio.clamp(0.2, 0.8));
+        }
+        shell.set_vertical_width(self.services.config().appearance.vertical_tabs_width as f32);
+        if let Some(app) = &self.app {
+            shell.set_app_mode(true);
+            shell.set_app_name(app.name.as_str().into());
+            let icon = apps::installed_icon(&app.id);
+            shell.set_app_has_icon(icon.is_some());
+            if let Some(icon) = icon {
+                self.ui.set_window_icon(icon.clone());
+                shell.set_app_icon(icon);
+            }
+        }
+        self.connect_ui();
+        self.apply_config(&self.services.config());
+        match &self.app {
+            Some(app) => {
+                let id = self.strip.borrow_mut().insert(Tab::new(&app.url));
+                self.strip.borrow_mut().active = id;
+                self.sync();
+            }
+            None => self.restore_session(),
+        }
+        self.refresh_bookmarks();
+        self.refresh_downloads();
+        self.refresh_profile();
+        self.watch_system_theme();
+        if self.app.is_none() {
+            self.check_for_updates();
+        }
+        let id = self.id;
+        if let Err(err) = self.ui.window().set_rendering_notifier(move |state, _| {
+            if let slint::RenderingState::RenderingSetup = state {
+                surface::init_shared_context(id);
+                windows::on_window(id, App::graphics_ready);
+            }
+        }) {
+            eprintln!("prism: pages are drawn from memory: {err}");
+            surface::init_without_gl(id);
+            later(Duration::ZERO, App::graphics_ready);
+        }
+        self.ui.show()?;
+        Ok(())
     }
 
     fn graphics_ready(&self) {
@@ -263,6 +374,7 @@ impl App {
 
     /// The installed extensions are running.
     pub fn extensions_started(&self) {
+        EXTENSIONS_READY.set(true);
         self.extensions_ready.set(true);
         self.extensions_changed();
         self.maybe_ready();
@@ -279,7 +391,9 @@ impl App {
         self.show_panes();
         let start_page = self.strip.borrow().active_tab().is_some_and(|t| t.url.starts_with("prism://newtab"));
         if start_page { self.ui.invoke_focus_omnibox() } else { self.ui.invoke_focus_page() }
-        self.start_sleep_timer();
+        if !self.is_app() {
+            self.start_sleep_timer();
+        }
     }
 
     /// Queue a small write to the database.
@@ -354,9 +468,10 @@ impl App {
     }
 
     fn watch_system_theme(&self) {
-        self.services.runtime.spawn(async {
-            let apply = |dark: Option<bool>| {
-                on_ui_thread(move |app| {
+        let window = self.id;
+        self.services.runtime.spawn(async move {
+            let apply = move |dark: Option<bool>| {
+                windows::on_window(window, move |app| {
                     if app.system_dark.replace(dark) != dark {
                         app.apply_config(&app.services.config());
                     }
@@ -389,6 +504,9 @@ impl App {
     }
 
     fn window_title(&self) -> SharedString {
+        if let Some(app) = &self.app {
+            return app.name.as_str().into();
+        }
         let page = self.strip.borrow().active_tab().map(Tab::label).unwrap_or_default();
         let profiles = self.services.profiles.list().len();
         if profiles > 1 { format!("{page} — {} — Prism", self.services.profile().name) } else { format!("{page} — Prism") }.into()
@@ -502,7 +620,7 @@ impl App {
 
     /// Save the open tabs a little later; many changes make one write.
     fn session_changed(&self) {
-        if !self.session_pending.replace(true) {
+        if !self.is_app() && !self.session_pending.replace(true) {
             later(Duration::from_secs(1), |app| {
                 app.session_pending.set(false);
                 app.save_session();
@@ -511,6 +629,9 @@ impl App {
     }
 
     fn save_session(&self) {
+        if self.is_app() {
+            return;
+        }
         if let Ok(json) = serde_json::to_string(&self.strip.borrow().save()) {
             self.write(move |db| {
                 if let Err(err) = db.set_setting(SESSION_KEY, &json) {
@@ -522,8 +643,15 @@ impl App {
 
     /// Close the window: save, let every page go, then leave the event loop.
     /// Apply the remembered size and maximized state; call before the window is shown.
+    fn geometry_key(&self) -> String {
+        match &self.app {
+            Some(app) => format!("{}:{}", window_state::KEY, app.id),
+            None => window_state::KEY.to_string(),
+        }
+    }
+
     fn restore_geometry(&self) {
-        let stored = services::db().setting(window_state::KEY).ok().flatten();
+        let stored = services::db().setting(&self.geometry_key()).ok().flatten();
         let state = window_state::WindowState::load(stored.as_deref());
         let window = self.ui.window();
         window.set_size(slint::LogicalSize::new(state.width, state.height));
@@ -539,7 +667,8 @@ impl App {
             return;
         }
         let maximized = window.is_maximized();
-        let stored = services::db().setting(window_state::KEY).ok().flatten();
+        let key = self.geometry_key();
+        let stored = services::db().setting(&key).ok().flatten();
         let mut state = window_state::WindowState::load(stored.as_deref());
         state.maximized = maximized;
         if !maximized {
@@ -548,28 +677,43 @@ impl App {
             state.height = size.height;
         }
         let json = state.to_json();
-        self.write(move |db| drop(db.set_setting(window_state::KEY, &json)));
+        self.write(move |db| drop(db.set_setting(&key, &json)));
     }
 
     /// A resize or maximize happened: save once things have been quiet for a moment.
     fn geometry_changed(&self) {
-        self.geometry_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(600), || {
-            with_app(App::save_geometry);
+        let id = self.id;
+        self.geometry_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(600), move || {
+            windows::with_window(id, App::save_geometry);
         });
     }
 
+    /// Close this window: save, let its pages go, and leave when it was the last.
     fn quit(&self) {
         if self.quitting.replace(true) {
             return;
         }
+        // The browser window's state is the session; `is_app` windows have none.
         self.save_session();
         self.save_geometry();
-        let ratio = self.shell().get_split_ratio();
-        self.write(move |db| drop(db.set_setting(SPLIT_KEY, &ratio.to_string())));
+        if !self.is_app() {
+            let ratio = self.shell().get_split_ratio();
+            self.write(move |db| drop(db.set_setting(SPLIT_KEY, &ratio.to_string())));
+        }
         let _ = self.ui.hide();
         self.close_extension_popup();
-        self.views().iter().for_each(View::close);
-        self.services.extensions.stop();
+        let views = self.views();
+        let last = windows::all().is_empty();
+        if !last {
+            views.iter().for_each(|v| self.forget_view(v.id));
+            if !self.is_app() {
+                self.services.extensions.set_tabs(Vec::new());
+            }
+        }
+        views.iter().for_each(View::close);
+        if last {
+            self.services.extensions.stop();
+        }
         self.leave_when_closed(0);
     }
 
@@ -585,7 +729,16 @@ impl App {
             let _ = tx.send(());
         });
         let _ = rx.recv_timeout(Duration::from_secs(5));
-        let _ = slint::quit_event_loop();
+        if windows::all().is_empty() {
+            let _ = slint::quit_event_loop();
+        } else {
+            let id = self.id;
+            // Not from inside one of this window's own calls.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                windows::remove(id);
+                surface::forget_window(id);
+            });
+        }
     }
 
     // ---------------- UI state ----------------
@@ -669,11 +822,13 @@ impl App {
             .collect();
         drop(strip);
         update_model(&self.rows, rows);
-        self.services.extensions.set_tabs(infos);
+        if !self.is_app() {
+            self.services.extensions.set_tabs(infos);
+        }
     }
 
     /// The panes and everything in the toolbar that belongs to the page.
-    fn sync_page(&self) {
+    pub fn sync_page(&self) {
         let strip = self.strip.borrow();
         let ids = strip.panes();
         let panes: Vec<Pane> = ids
@@ -715,6 +870,13 @@ impl App {
             shell.set_fullscreen(tab.fullscreen || self.input.borrow().fullscreen);
             shell.set_status(tab.status.as_str().into());
             shell.set_has_logins(tab.view.as_ref().is_some_and(|v| self.logins.borrow().contains_key(&v.id)));
+            shell.set_installable(tab.manifest && self.can_install(url));
+            let devices = tab.view.as_ref().map(|v| crate::hid::bridge::open_devices(v.id).join(", ")).unwrap_or_default();
+            shell.set_hid_active(devices.into());
+            if self.is_app() {
+                let host = services::host_of(url);
+                shell.set_app_origin(if host.is_empty() { address::display(url) } else { host }.into());
+            }
         }
         drop(strip);
         update_model(&self.panes, panes);

@@ -98,6 +98,11 @@ impl App {
         m.add("screenshot", "Screenshot", i.get_camera(), "Ctrl+Shift+S");
         m.add("print", "Print or save as PDF", i.get_save(), "Ctrl+P");
         m.add("devtools", "Developer tools", i.get_code(), "F12");
+        if let Some((label, url)) = self.strip.borrow().active_tab().map(|t| (t.label(), t.url.clone()))
+            && self.can_install(&url)
+        {
+            m.add("install-app", format!("Install {} as app…", short(&label, 24)), i.get_install(), "");
+        }
         m.line();
         m.add("import", "Import from another browser", i.get_open_external(), "");
         m.add("settings", "Settings", i.get_tune(), "Ctrl+,");

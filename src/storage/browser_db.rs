@@ -18,6 +18,14 @@ CREATE TABLE IF NOT EXISTS site_settings (
     value TEXT NOT NULL,
     PRIMARY KEY (host, key)
 );
+CREATE TABLE IF NOT EXISTS hid_permissions (
+    origin     TEXT    NOT NULL,
+    vendor_id  INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    name       TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (origin, vendor_id, product_id)
+);
 CREATE TABLE IF NOT EXISTS credentials (
     id         INTEGER PRIMARY KEY,
     origin     TEXT    NOT NULL,
@@ -39,6 +47,14 @@ CREATE TABLE IF NOT EXISTS chrome_extensions (
     installed_at INTEGER NOT NULL
 );
 "#;
+
+/// A device a site was allowed to use through WebHID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HidGrant {
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CredentialRecord {
@@ -104,6 +120,33 @@ impl Database {
             )?,
             None => self.conn.execute("DELETE FROM site_settings WHERE host = ?1 AND key = ?2", params![host, key])?,
         };
+        Ok(())
+    }
+
+    // ---------------- WebHID ----------------
+
+    pub fn grant_hid(&self, origin: &str, vendor_id: u16, product_id: u16, name: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO hid_permissions (origin, vendor_id, product_id, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(origin, vendor_id, product_id) DO UPDATE SET name = excluded.name",
+            params![origin, vendor_id, product_id, name, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn hid_grants(&self, origin: &str) -> Result<Vec<HidGrant>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT vendor_id, product_id, name FROM hid_permissions WHERE origin = ?1 ORDER BY name, vendor_id, product_id",
+        )?;
+        let rows = stmt.query_map(params![origin], |r| Ok(HidGrant { vendor_id: r.get(0)?, product_id: r.get(1)?, name: r.get(2)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn revoke_hid(&self, origin: &str, vendor_id: u16, product_id: u16) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM hid_permissions WHERE origin = ?1 AND vendor_id = ?2 AND product_id = ?3",
+            params![origin, vendor_id, product_id],
+        )?;
         Ok(())
     }
 
@@ -295,5 +338,21 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(db.list_history("", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn webhid_grants_are_kept_per_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        let db = Database::open(&path).unwrap();
+        db.grant_hid("https://hub.atk.pro", 0x373B, 0x1085, "Dongle").unwrap();
+        db.grant_hid("https://hub.atk.pro", 0x373B, 0x1085, "Dongle 8K").unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let grants = db.hid_grants("https://hub.atk.pro").unwrap();
+        assert_eq!(grants, [HidGrant { vendor_id: 0x373B, product_id: 0x1085, name: "Dongle 8K".into() }]);
+        assert!(db.hid_grants("https://evil.test").unwrap().is_empty());
+        db.revoke_hid("https://hub.atk.pro", 0x373B, 0x1085).unwrap();
+        assert!(db.hid_grants("https://hub.atk.pro").unwrap().is_empty());
     }
 }

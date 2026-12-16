@@ -4,8 +4,9 @@
 //! Chromium keeps the scripts registered here and runs them in every new
 //! document before the page's own code. Prism's script lives in an isolated
 //! world named [`WORLD`]: it sees the page's DOM but not its JavaScript, and
-//! the page sees neither the script nor the binding. `Runtime.enable` is
-//! deliberately not used, pages can detect it.
+//! the page sees neither the script nor the binding. `Runtime.enable` and
+//! `Page.enable` are required: without them the scripts never run in a
+//! navigated document and the binding is never installed.
 //!
 //! Cross-site frames are separate DevTools targets; they are attached
 //! automatically, paused, given the same scripts and then released.
@@ -37,6 +38,8 @@ pub struct Channel {
     installed: Mutex<HashMap<String, Vec<String>>>,
     /// Isolated world of the top document; 0 = none yet.
     context: AtomicI64,
+    /// Origin of each of the pages' own JavaScript contexts, as Chromium reports it.
+    origins: Mutex<HashMap<i64, String>>,
 }
 
 impl Channel {
@@ -44,6 +47,7 @@ impl Channel {
         *lock(&self.registration) = None;
         lock(&self.sessions).clear();
         self.context.store(0, Ordering::Relaxed);
+        lock(&self.origins).clear();
         for (_, reply) in lock(&self.pending).drain() {
             reply(Err("the page was closed".into()));
         }
@@ -98,14 +102,30 @@ pub fn attach(view: &View, ready: impl FnOnce() + Send + 'static) {
 }
 
 fn set_up(view: &View, session: Option<String>, ready: impl FnOnce() + Send + 'static) {
-    // No `Page.enable`: no Page event is used, and enabling the domain on a page
-    // that is still being created re-enters Chromium's observer lists.
+    // Both domains must be enabled: without `Runtime.enable` Chromium never installs the
+    // binding in the isolated world of a new document, and without `Page.enable` it never runs
+    // the new-document scripts after a navigation (they would only run in the initial
+    // about:blank). Chromium logs two non-fatal `observer_list` reentrancy errors for `Page.enable`;
+    // commands are queued onto the UI thread by `call`, which keeps it from crashing.
+    call(view, session.clone(), "Runtime.enable", json!({}), |_| {});
+    call(view, session.clone(), "Page.enable", json!({}), |_| {});
     call(view, session.clone(), "Runtime.addBinding", json!({ "name": BINDING, "executionContextName": WORLD }), |_| {});
     call(
         view,
         session.clone(),
         "Page.addScriptToEvaluateOnNewDocument",
         json!({ "source": crate::extensions::content::media_hook(), "runImmediately": true }),
+        |_| {},
+    );
+    // WebHID, in the page's own world. Only the page's process gets the binding.
+    if session.is_none() {
+        call(view, None, "Runtime.addBinding", json!({ "name": crate::hid::bridge::binding() }), |_| {});
+    }
+    call(
+        view,
+        session.clone(),
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": crate::hid::bridge::hook(), "runImmediately": true }),
         |_| {},
     );
     set_color_scheme(view, session.clone());
@@ -242,6 +262,11 @@ fn received(view: &View, mut message: Value) {
                     view.cdp.context.store(origin.context, Ordering::Relaxed);
                 }
                 crate::extensions::content::received(view, origin, body);
+            } else if name == crate::hid::bridge::binding() {
+                let site = lock(&view.cdp.origins).get(&origin.context).cloned();
+                if let Some(site) = site.filter(|_| origin.session.is_none()) {
+                    crate::hid::bridge::received(view, origin, site, payload);
+                }
             } else if let Some(services) = crate::services::try_get() {
                 services.userscripts.received(view, origin, name, payload);
             }
@@ -257,6 +282,25 @@ fn received(view: &View, mut message: Value) {
                 lock(&view.cdp.sessions).retain(|s| s != child);
                 lock(&view.cdp.installed).remove(child);
             }
+        }
+        Some("Runtime.executionContextCreated") if session.is_none() => {
+            let context = &params["context"];
+            if context["auxData"]["isDefault"].as_bool() == Some(true)
+                && let (Some(id), Some(site)) = (context["id"].as_i64(), context["origin"].as_str())
+            {
+                lock(&view.cdp.origins).insert(id, site.trim_end_matches('/').to_string());
+            }
+        }
+        Some("Runtime.executionContextDestroyed") if session.is_none() => {
+            if let Some(id) = params["executionContextId"].as_i64()
+                && lock(&view.cdp.origins).remove(&id).is_some()
+            {
+                crate::hid::bridge::context_gone(view.id, Some(id));
+            }
+        }
+        Some("Runtime.executionContextsCleared") if session.is_none() => {
+            lock(&view.cdp.origins).clear();
+            crate::hid::bridge::context_gone(view.id, None);
         }
         Some("Inspector.targetCrashed") => emit(EngineEvent::Crashed { view: view.id }),
         _ => {}

@@ -74,10 +74,43 @@ pub enum EngineEvent {
     PopupBlocked { view: ViewId, url: String },
     OpenTab { opener: ViewId, url: String, foreground: bool },
     InstallScript { url: String },
-    OpenExternal { url: String },
+    OpenExternal { view: ViewId, url: String },
     DownloadsChanged,
     Ime { view: ViewId, x: i32, y: i32, width: i32, height: i32 },
-    Relaunched { url: Option<String> },
+    /// Another `prism` was started for this profile.
+    Relaunched { args: Vec<String>, app: Option<String> },
+}
+
+impl EngineEvent {
+    /// The page the event is about; None for events about the whole browser.
+    pub fn view(&self) -> Option<ViewId> {
+        match self {
+            Self::Frame { view }
+            | Self::Created { view }
+            | Self::Closed { view }
+            | Self::Crashed { view }
+            | Self::Address { view, .. }
+            | Self::Title { view, .. }
+            | Self::Loading { view, .. }
+            | Self::Progress { view, .. }
+            | Self::Loaded { view, .. }
+            | Self::FaviconUrls { view, .. }
+            | Self::Status { view, .. }
+            | Self::Tooltip { view, .. }
+            | Self::Cursor { view, .. }
+            | Self::Fullscreen { view, .. }
+            | Self::AutoResize { view, .. }
+            | Self::Found { view, .. }
+            | Self::Menu { view, .. }
+            | Self::Ask { view, .. }
+            | Self::Unask { view }
+            | Self::PopupBlocked { view, .. }
+            | Self::OpenExternal { view, .. }
+            | Self::Ime { view, .. } => Some(*view),
+            Self::Popup { opener, .. } | Self::OpenTab { opener, .. } => Some(*opener),
+            Self::HardwareFailed | Self::InstallScript { .. } | Self::DownloadsChanged | Self::Relaunched { .. } => None,
+        }
+    }
 }
 
 wrap_client! {
@@ -558,7 +591,7 @@ wrap_resource_request_handler! {
                 *allow = 0;
             }
             if let Some(request) = request {
-                emit(EngineEvent::OpenExternal { url: text(request.url()) });
+                emit(EngineEvent::OpenExternal { view: self.view.id, url: text(request.url()) });
             }
         }
     }

@@ -135,11 +135,13 @@ wrap_browser_process_handler! {
         // Another `prism` was started for this profile: open its address here.
         fn on_already_running_app_relaunch(&self, command_line: Option<&mut CommandLine>, _directory: Option<&CefString>) -> i32 {
             let mut args = CefStringList::default();
+            let mut app = String::new();
             if let Some(line) = command_line {
                 line.arguments(Some(&mut args));
+                app = text(line.switch_value(Some(&"app".into())));
             }
-            let url = args.into_iter().map(|a| a.to_string()).next();
-            emit(EngineEvent::Relaunched { url });
+            let args = args.into_iter().map(|a| a.to_string()).collect();
+            emit(EngineEvent::Relaunched { args, app: Some(app).filter(|a| !a.is_empty()) });
             1
         }
     }
@@ -225,7 +227,7 @@ pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
 }
 
 pub fn hardware_usable() -> bool {
-    !HARDWARE_FAILED.load(Ordering::Relaxed) && std::env::var_os("DISPLAY").is_some() && surface::gl().is_some()
+    !HARDWARE_FAILED.load(Ordering::Relaxed) && std::env::var_os("DISPLAY").is_some() && surface::any_gl()
 }
 
 /// Give up on shared textures for this session. Returns false if already known.

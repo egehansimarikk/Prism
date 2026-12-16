@@ -149,7 +149,7 @@ fn install_icon(data: &Path) -> bool {
 }
 
 /// What the desktop entry's `Exec=` line launches.
-fn launcher_path() -> anyhow::Result<PathBuf> {
+pub(crate) fn launcher_path() -> anyhow::Result<PathBuf> {
     let exe = crate::system::updater::current_exe_path().ok_or_else(|| anyhow::anyhow!("cannot locate the Prism executable"))?;
     Ok(std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or(exe))
 }
@@ -182,7 +182,7 @@ fn sync_entry_in(data: &Path, exec: &Path) -> anyhow::Result<(PathBuf, bool)> {
 }
 
 /// Tell the desktop about new files, silently and without waiting for it.
-fn refresh_caches(data: &Path) {
+pub(crate) fn refresh_caches(data: &Path) {
     let data = data.to_path_buf();
     std::thread::spawn(move || {
         let quiet = |program: &str, args: &[&std::ffi::OsStr]| {

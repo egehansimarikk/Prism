@@ -1,0 +1,28 @@
+# Maintainer: Prism contributors <noreply@github.com>
+# Binary package: repackages the portable release tarball (Prism + its bundled Chromium runtime).
+pkgname=prism
+_tag=@VERSION@
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Material You web browser for Linux: Slint interface over an offscreen-rendered Chromium (CEF)'
+arch=('x86_64')
+url='https://github.com/egehansimarikk/prism'
+license=('GPL-3.0-only')
+depends=(
+    'nss' 'nspr' 'libx11' 'libxcb' 'libxcomposite' 'libxdamage' 'libxext' 'libxfixes' 'libxrandr'
+    'libdrm' 'mesa' 'alsa-lib' 'wayland' 'xdg-desktop-portal' 'glib2' 'at-spi2-core' 'cups'
+    'dbus' 'expat' 'libxkbcommon' 'cairo' 'pango' 'systemd-libs' 'fontconfig' 'gtk-update-icon-cache'
+)
+optdepends=('xdg-desktop-portal-gtk: file dialogs on GNOME and others'
+            'xdg-desktop-portal-kde: file dialogs on KDE Plasma')
+# The bundled libcef.so is prebuilt and already stripped; its private sonames must not leak.
+options=('!strip' '!debug' '!lto' '!emptydirs')
+install=prism.install
+source=("prism-${_tag}-linux-x86_64.tar.gz::https://github.com/egehansimarikk/prism/releases/download/v${_tag}/prism-${_tag}-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+    cd "$srcdir/prism-${_tag}-linux-x86_64"
+    DESTDIR="$pkgdir" ./install.sh --prefix /usr
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

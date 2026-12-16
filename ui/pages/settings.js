@@ -225,6 +225,20 @@ async function profiles() {
 
 // ---------------- About ----------------
 
+// ---------------- Installed apps ----------------
+
+async function apps() {
+  const { apps: list } = await api("apps");
+  if (!list.length) return card(row("No apps installed", "To install a site, open it and choose “Install as app” in the menu."));
+  return card(list.map((a) => h("div", { class: "row" },
+    a.icon && h("img", { src: a.icon, alt: "", width: 32, height: 32 }),
+    h("div", { class: "grow" }, h("div", { class: "title" }, a.name), h("div", { class: "sub" }, `${a.url} · ${a.profile}`)),
+    button("Open", () => api("apps/open", { id: a.id })),
+    button("Uninstall", async () => {
+      if (await confirm(`Uninstall ${a.name}?`, "Its menu entry and icon are removed. Sign-ins and site data stay.", "Uninstall")) { await api("apps/uninstall", { id: a.id }); await drawSection("apps"); }
+    }, "text danger"))));
+}
+
 function about() {
   return card(row(`Prism ${data.version}`, `Chromium ${data.chromium}`, button("Check for updates", async () => {
     const { version, page } = await api("settings/check-updates");
@@ -232,7 +246,7 @@ function about() {
   })), row("Data folder", data.data));
 }
 
-const SECTIONS = [["general", "General", general], ["appearance", "Appearance", appearance], ["privacy", "Privacy", privacy], ["passwords", "Passwords", passwords],
+const SECTIONS = [["general", "General", general], ["appearance", "Appearance", appearance], ["privacy", "Privacy", privacy], ["passwords", "Passwords", passwords], ["apps", "Apps", apps],
   ["import", "Import", importer], ["profiles", "Profiles", profiles], ["about", "About", about]];
 
 async function drawSection(name) {
@@ -241,12 +255,84 @@ async function drawSection(name) {
   catch (error) { sections[name].replaceChildren(h("p", { class: "error" }, error.message)); }
 }
 
-const links = SECTIONS.map(([id, title]) => h("a", { href: "#" + id }, title));
-show(h("main", { class: "split" }, h("nav", { "aria-label": "Sections" }, h("h1", { style: "padding:0 16px 12px" }, "Settings"), links),
-  h("div", {}, SECTIONS.map(([id, title]) => h("section", {}, h("h2", { id }, title), (sections[id] = h("div")))))));
+const links = SECTIONS.map(([id, title]) => h("a", { href: "#" + id, onclick: (e) => {
+  if (e.button || e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  if (location.hash !== "#" + id) history.pushState(null, "", "#" + id);
+  goTo(id);
+} }, title));
+const pill = h("span", { class: "pill", "aria-hidden": "true" });
+const nav = h("nav", { "aria-label": "Sections" }, h("h1", { style: "padding:0 16px 12px" }, "Settings"), pill, links);
+const content = h("div", {}, SECTIONS.map(([id, title]) => h("section", {}, h("h2", { id }, title), (sections[id] = h("div")))));
+show(h("main", { class: "split" }, nav, content));
 await Promise.all(SECTIONS.map(([id]) => drawSection(id)));
-const mark = () => links.forEach((a) => a.setAttribute("aria-current", String(a.hash === (location.hash || "#general"))));
-addEventListener("hashchange", mark);
-mark();
+
+// ---------------- Sidebar ----------------
+
+let current;
+/** The section chosen in the sidebar. It stays marked until the user scrolls on. */
+let pinned = null;
+
+/** Put the pill behind the current link and keep that link visible in the sidebar. */
+function placePill() {
+  const link = links.find((a) => a.hash === "#" + current);
+  if (!link) return;
+  Object.assign(pill.style, { width: link.offsetWidth + "px", height: link.offsetHeight + "px", transform: `translate(${link.offsetLeft}px, ${link.offsetTop}px)` });
+  // Not scrollIntoView: that would also move the page and cut a smooth scroll short.
+  const over = link.offsetTop + link.offsetHeight - nav.scrollTop - nav.clientHeight;
+  if (over > 0) nav.scrollTop += over;
+  else if (link.offsetTop < nav.scrollTop) nav.scrollTop = link.offsetTop;
+}
+
+function mark(id) {
+  if (id === current) return;
+  current = id;
+  links.forEach((a) => a.setAttribute("aria-current", String(a.hash === "#" + id)));
+  placePill();
+}
+
+const lowest = () => document.documentElement.scrollHeight - innerHeight;
+
+/** The last section whose heading has passed the upper part of the window; at the very bottom, the last one. */
+function inView() {
+  if (scrollY > 0 && scrollY >= lowest() - 2) return SECTIONS.at(-1)[0];
+  const line = Math.min(innerHeight * 0.3, 200);
+  const passed = SECTIONS.filter(([id]) => document.getElementById(id).getBoundingClientRect().top <= line);
+  return (passed.at(-1) ?? SECTIONS[0])[0];
+}
+
+function track() {
+  if (pinned) {
+    const there = Math.abs(scrollY - pinned.y) <= 2;
+    // Still on the way there, or resting there.
+    if (there || !pinned.arrived) { pinned.arrived ||= there; return; }
+    pinned = null;
+  }
+  mark(inView());
+}
+
+function goTo(id, behavior = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth") {
+  const heading = document.getElementById(id);
+  if (!heading || !sections[id]) return;
+  const margin = parseFloat(getComputedStyle(heading).scrollMarginTop);
+  const y = Math.max(0, Math.min(lowest(), scrollY + heading.getBoundingClientRect().top - margin));
+  pinned = { y, arrived: Math.abs(scrollY - y) <= 2 };
+  mark(id);
+  heading.scrollIntoView({ behavior, block: "start" });
+}
+
+addEventListener("scroll", track, { passive: true });
+// The user taking over ends a smooth scroll early.
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  addEventListener(type, (e) => { if (!nav.contains(e.target)) pinned = null; }, { passive: true });
+}
+addEventListener("hashchange", () => goTo(location.hash.slice(1) || SECTIONS[0][0]));
+addEventListener("resize", track);
+// Redrawn sections and opened lists move the headings; a narrow window moves the links.
+new ResizeObserver(track).observe(content);
+new ResizeObserver(placePill).observe(nav);
 // The sections only have their height now.
-if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+if (location.hash) goTo(location.hash.slice(1), "auto");
+track();
+// Only now, so the pill does not slide in from the corner on load.
+requestAnimationFrame(() => nav.classList.add("ready"));

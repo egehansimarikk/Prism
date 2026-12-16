@@ -6,6 +6,7 @@ mod cef_engine;
 mod config;
 mod downloads;
 mod extensions;
+mod hid;
 mod importer;
 mod media;
 mod palette;
@@ -15,6 +16,7 @@ mod sites;
 mod storage;
 mod system;
 mod vault;
+mod webapps;
 
 /// The compiled `ui/app.slint`.
 mod ui {
@@ -26,7 +28,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use slint::ComponentHandle;
 
 use cef_engine::{Launch, Started};
 use profiles::Profiles;
@@ -39,6 +40,9 @@ struct Cli {
     /// Open this profile (its name or id) instead of the last used one.
     #[arg(long)]
     profile: Option<String>,
+    /// Open this address in a window of its own, as an installed app.
+    #[arg(long, value_name = "URL", conflicts_with = "url")]
+    app: Option<String>,
     /// Draw pages without the graphics card for this session.
     #[arg(long)]
     disable_gpu: bool,
@@ -79,6 +83,7 @@ fn services_integration() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let app_url = cli.app.as_deref().map(webapps::app_url).transpose()?;
     // Chromium's DevTools pipe needs fds 3 and 4: before a window or file can take them.
     cef_engine::reserve_pipe()?;
     // Before any thread exists: it forks.
@@ -97,9 +102,7 @@ fn run(cli: Cli) -> Result<()> {
     };
     let url = Some(cli.url.join(" ")).filter(|u| !u.trim().is_empty());
 
-    // Wayland app_id / X11 class: matches prism.desktop, so the shell finds the icon.
     select_backend(cli.disable_gpu)?;
-    slint::set_xdg_app_id(system::desktop::APP_ID).context("cannot set the application id")?;
     services_integration();
 
     let services = services::init(profiles, &profile)?;
@@ -117,13 +120,17 @@ fn run(cli: Cli) -> Result<()> {
     }
     services.sites.apply(&config);
     // The first start offers to bring data over from another browser.
-    let first_run = services::db().setting("welcomed")?.is_none();
+    let first_run = app_url.is_none() && services::db().setting("welcomed")?.is_none();
     if first_run {
         services::db().set_setting("welcomed", "1")?;
     }
     let url = url.or_else(|| first_run.then(|| "prism://welcome/".to_string()));
     system::clipboard::start();
-    let result = run_window(services, url);
+    let start = match app_url {
+        Some(url) => app::Start::App(url),
+        None => app::Start::Browser(url),
+    };
+    let result = run_window(services, start);
     if services.config().privacy.clear_on_exit {
         app::api::clear_cookies();
         let _ = services::db().clear_history(0);
@@ -137,8 +144,8 @@ fn run(cli: Cli) -> Result<()> {
     result
 }
 
-fn run_window(services: &'static services::Services, url: Option<String>) -> Result<()> {
-    let window = app::create(services, url)?;
+fn run_window(services: &'static services::Services, start: app::Start) -> Result<()> {
+    app::create(services, start)?;
     services.runtime.spawn_blocking(|| {
         services::get().extensions.start();
         app::on_ui_thread(app::App::extensions_started);
@@ -149,7 +156,6 @@ fn run_window(services: &'static services::Services, url: Option<String>) -> Res
             eprintln!("prism: media keys and the desktop's player controls are not available: {err}");
         }
     });
-    window.show()?;
     slint::run_event_loop_until_quit()?;
     Ok(())
 }
@@ -165,5 +171,22 @@ fn clear_site_data(profile: &Path) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_windows_are_asked_for_on_the_command_line() {
+        let cli = Cli::try_parse_from(["prism", "--app=https://hub.atk.pro/", "--profile=work"]).unwrap();
+        assert_eq!((cli.app.as_deref(), cli.profile.as_deref()), (Some("https://hub.atk.pro/"), Some("work")));
+        assert!(cli.url.is_empty());
+        let apart = Cli::try_parse_from(["prism", "--app", "https://hub.atk.pro/"]).unwrap();
+        assert_eq!(apart.app, cli.app);
+        assert!(Cli::try_parse_from(["prism", "--app"]).is_err());
+        assert!(Cli::try_parse_from(["prism", "--app=https://a.test/", "extra"]).is_err());
+        assert!(webapps::app_url(cli.app.as_deref().unwrap()).is_ok());
     }
 }

@@ -9,9 +9,10 @@
 //! Each surface cycles through three textures, so the one Slint is drawing is
 //! never the one being written.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use cef::{AcceleratedPaintInfo, ColorType, Rect};
 use glow::HasContext;
@@ -53,16 +54,26 @@ pub struct Gl {
 unsafe impl Send for Gl {}
 unsafe impl Sync for Gl {}
 
-static GL: OnceLock<Option<Gl>> = OnceLock::new();
+/// One context per window: each window's renderer has textures of its own.
+/// `None` = that window draws without OpenGL.
+static GL: OnceLock<Mutex<HashMap<u32, Option<Arc<Gl>>>>> = OnceLock::new();
 
-pub fn gl() -> Option<&'static Gl> {
-    GL.get().and_then(Option::as_ref)
+fn registry() -> MutexGuard<'static, HashMap<u32, Option<Arc<Gl>>>> {
+    GL.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Create the shared context. Call while Slint's context is current.
-pub fn init_shared_context() {
-    GL.get_or_init(|| match Gl::from_current() {
-        Ok(gl) => Some(gl),
+pub fn gl(window: u32) -> Option<Arc<Gl>> {
+    registry().get(&window).cloned().flatten()
+}
+
+pub fn any_gl() -> bool {
+    registry().values().any(Option::is_some)
+}
+
+/// Create the context sharing with `window`'s. Call while Slint's context is current.
+pub fn init_shared_context(window: u32) {
+    registry().entry(window).or_insert_with(|| match Gl::from_current() {
+        Ok(gl) => Some(Arc::new(gl)),
         Err(err) => {
             eprintln!("prism: no shared OpenGL context ({err}); pages are drawn from memory");
             None
@@ -71,8 +82,19 @@ pub fn init_shared_context() {
 }
 
 /// Slint draws without OpenGL.
-pub fn init_without_gl() {
-    GL.get_or_init(|| None);
+pub fn init_without_gl(window: u32) {
+    registry().insert(window, None);
+}
+
+/// The window is closed; its context goes once the last of its surfaces has.
+pub fn forget_window(window: u32) {
+    registry().remove(&window);
+}
+
+impl Drop for Gl {
+    fn drop(&mut self) {
+        let _ = self.egl.destroy_context(self.display, self.context);
+    }
 }
 
 impl Gl {
@@ -192,6 +214,9 @@ struct Slot {
 
 #[derive(Default)]
 struct State {
+    /// The window that draws this surface, and the context its textures are in.
+    window: u32,
+    owner: Option<Arc<Gl>>,
     slots: [Slot; RING],
     next: usize,
     frame: Option<Frame>,
@@ -251,7 +276,47 @@ unsafe fn prepare(gl: &glow::Context, slot: &mut Slot, width: i32, height: i32, 
     }
 }
 
+impl State {
+    /// Hand the textures back to the context they belong to.
+    fn release(&mut self) {
+        if let Some(gl) = self.owner.take()
+            && let Ok(mut garbage) = gl.garbage.lock()
+        {
+            garbage.extend(self.slots.iter_mut().filter_map(|s| s.texture.take()));
+        }
+        self.slots = Default::default();
+        self.next = 0;
+    }
+
+    /// The context to draw with now.
+    fn context(&mut self) -> Option<Arc<Gl>> {
+        let current = gl(self.window);
+        if current.as_ref().map(Arc::as_ptr) != self.owner.as_ref().map(Arc::as_ptr) {
+            self.release();
+            self.owner.clone_from(&current);
+        }
+        current
+    }
+}
+
 impl Surface {
+    pub fn for_window(window: u32) -> Self {
+        let surface = Self::default();
+        surface.set_window(window);
+        surface
+    }
+
+    /// The page moved to another window.
+    pub fn set_window(&self, window: u32) {
+        if let Ok(mut state) = self.0.lock()
+            && state.window != window
+        {
+            state.release();
+            state.frame = None;
+            state.window = window;
+        }
+    }
+
     pub fn frame(&self) -> Option<Frame> {
         self.0.lock().ok()?.frame.clone()
     }
@@ -270,7 +335,8 @@ impl Surface {
         }
         let Ok(mut state) = self.0.lock() else { return };
         let state = &mut *state;
-        let uploaded = gl().and_then(|gl| gl.with_current(|gl| unsafe { upload(gl, state, pixels, width, height, dirty) }).flatten());
+        let uploaded =
+            state.context().and_then(|gl| gl.with_current(|gl| unsafe { upload(gl, state, pixels, width, height, dirty) }).flatten());
         state.frame = Some(uploaded.unwrap_or_else(|| {
             let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
             for (out, bgra) in buffer.make_mut_slice().iter_mut().zip(pixels.as_chunks::<4>().0) {
@@ -282,10 +348,11 @@ impl Surface {
 
     /// Hardware frame. False if the dmabuf cannot be used on this system.
     pub fn paint_accelerated(&self, info: &AcceleratedPaintInfo) -> bool {
-        let Some(shared) = gl() else { return false };
-        let (Some(target), Some(destroy)) = (shared.image_target, shared.destroy_image) else { return false };
         let Ok(mut state) = self.0.lock() else { return false };
         let state = &mut *state;
+        // A window that is still setting up has no context yet: skip its frame.
+        let Some(shared) = state.context() else { return !registry().contains_key(&state.window) };
+        let (Some(target), Some(destroy)) = (shared.image_target, shared.destroy_image) else { return false };
         let (width, height) = (info.extra.visible_rect.width, info.extra.visible_rect.height);
         if width <= 0 || height <= 0 {
             return true;
@@ -375,11 +442,7 @@ unsafe fn upload(gl: &glow::Context, state: &mut State, pixels: &[u8], width: i3
 
 impl Drop for State {
     fn drop(&mut self) {
-        if let Some(gl) = gl()
-            && let Ok(mut garbage) = gl.garbage.lock()
-        {
-            garbage.extend(self.slots.iter_mut().filter_map(|s| s.texture.take()));
-        }
+        self.release();
     }
 }
 

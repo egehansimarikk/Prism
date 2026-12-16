@@ -142,6 +142,8 @@ component SitePanel inherits Sheet {
         if Shell.popup-blocked: TonalButton { text: "Show the blocked pop-up"; clicked => { Shell.command("show-popup"); } }
         Divider { }
         VerticalLayout { for row in Shell.permissions: Permission { entry: row; } }
+        if Shell.site-devices.length > 0: Divider { }
+        VerticalLayout { for row in Shell.site-devices: Row { entry: row; chosen => { Shell.item("hid-forget", row.id); } } }
         if Shell.site-scripts.length > 0: Divider { }
         VerticalLayout { for row in Shell.site-scripts: Row { entry: row; chosen => { Shell.item("script", row.id); } } }
         HorizontalLayout {

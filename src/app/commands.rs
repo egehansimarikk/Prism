@@ -4,7 +4,7 @@ use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
 use slint::ComponentHandle;
 
 use super::strip::{Tab, TabId};
-use super::{App, menus, on_ui_thread};
+use super::{App, in_browser, menus, on_ui_thread};
 use crate::cef_engine::cdp;
 use crate::sites;
 use crate::ui::Popover;
@@ -14,10 +14,33 @@ impl App {
         self.strip.borrow().active
     }
 
+    /// Commands that mean something else in an app window; true if handled here.
+    fn app_command(&self, name: &str) -> bool {
+        match name {
+            "new-tab" | "reopen-tab" | "open-history" | "open-bookmarks" | "open-downloads" | "open-extensions" | "settings"
+            | "manage-apps" | "manage-profiles" | "manage-passwords" | "clear-data" | "import" | "update" | "open-file" => {
+                let name = name.to_string();
+                on_ui_thread(move |_| {
+                    in_browser(|browser| {
+                        browser.command(&name);
+                        browser.raise();
+                    });
+                });
+            }
+            "close-tab" => self.quit(),
+            "split" | "toggle-vertical" | "toggle-bookmarks-bar" | "search-tabs" | "focus-omnibox" | "home" | "bookmark" => {}
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn command(&self, name: &str) {
         // Rows of the main menu close it; everything else leaves popovers alone.
         if self.shell().get_popover() == Popover::Menu && name != "menu" {
             self.close_popover();
+        }
+        if self.is_app() && self.app_command(name) {
+            return;
         }
         let with_browser = |f: fn(&cef::Browser)| {
             if let Some(view) = self.active_view() {
@@ -27,6 +50,10 @@ impl App {
         match name {
             "page-focus" => self.page_focus_changed(),
             "new-tab" => self.new_tab(),
+            "install-app" => self.install_app(),
+            "manage-apps" => self.open_page("settings/#apps"),
+            "open-in-browser" => self.open_in_browser(),
+            "copy-url" => crate::system::clipboard::copy_text(&self.active_url()),
             "close-tab" => self.close_tab(self.active_id()),
             "reopen-tab" => self.reopen_closed(),
             "next-tab" => self.select_neighbour(1),
@@ -116,7 +143,8 @@ impl App {
 
             "menu" => {
                 if self.toggle_popover(Popover::Menu) {
-                    self.shell().set_menu(super::model(self.main_menu()));
+                    let rows = if self.is_app() { self.app_menu() } else { self.main_menu() };
+                    self.shell().set_menu(super::model(rows));
                 }
             }
             "site-info" => {
@@ -291,6 +319,7 @@ impl App {
         let downloads = &self.services.downloads;
         match name {
             "open-background" => self.open_tab(id, false),
+            "hid-forget" => self.hid_forget(id),
             "bookmark-menu" => self.open_bookmark_menu(number),
             "context" => self.run_context(id),
             "fill" => self.fill_login(number),
@@ -402,6 +431,7 @@ impl App {
 
     pub(super) fn refresh_site_panel(&self) {
         let url = self.active_url();
+        let url_of_panel = url.clone();
         let host = crate::services::host_of(&url);
         let certificate = self.strip.borrow().active_tab().and_then(|t| t.certificate.clone());
         let shell = self.shell();
@@ -437,6 +467,7 @@ impl App {
         };
         shell.set_permissions(super::model(rows));
         shell.set_site_scripts(super::model(self.scripts_here()));
+        shell.set_site_devices(super::model(self.hid_grant_rows(&url_of_panel)));
     }
 
     pub(super) fn set_permission(&self, key: &str, value: i32) {
@@ -482,6 +513,11 @@ impl App {
             if answer.is_none() {
                 return;
             }
+            let grants = crate::services::db().hid_grants(&origin).unwrap_or_default();
+            for grant in grants {
+                drop(crate::services::db().revoke_hid(&origin, grant.vendor_id, grant.product_id));
+            }
+            crate::hid::bridge::revoke(view.id);
             let reloaded = view.clone();
             let params = serde_json::json!({ "origin": origin, "storageTypes": "all" });
             cdp::call(&view, None, "Storage.clearDataForOrigin", params, move |result| {

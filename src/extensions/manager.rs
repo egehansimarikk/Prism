@@ -225,7 +225,7 @@ impl Manager {
             bail!("unexpected helper id {id}");
         }
         let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
-        let view = View::open(ViewKind::ExtensionPopup, &format!("chrome-extension://{HELPER_ID}/host.html"), geometry);
+        let view = View::open(ViewKind::ExtensionPopup, &format!("chrome-extension://{HELPER_ID}/host.html"), geometry, 0);
         view.set_visible(false);
         *helper = Some(view);
         Ok(())

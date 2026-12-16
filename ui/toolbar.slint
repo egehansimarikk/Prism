@@ -116,6 +116,8 @@ component Omnibox inherits Rectangle {
                     IconButton { y: 1px; size: 28px; icon-size: 16px; icon: Icons.add; tooltip: "Zoom in (Ctrl+=)"; clicked => { Shell.command("zoom-in"); } }
                 }
             }
+            if Shell.installable: IconButton { y: 4px; size: 36px; icon: Icons.install; tooltip: "Install this site as an app"; clicked => { Shell.command("install-app"); } }
+            if Shell.hid-active != "": IconButton { y: 4px; size: 36px; icon: Icons.usb; selected: true; tooltip: "Connected: " + Shell.hid-active; clicked => { Shell.command("site-info"); } }
             if Shell.reader: IconButton { y: 4px; size: 36px; icon: Icons.article; tooltip: "Reader mode (Ctrl+Alt+R)"; clicked => { Shell.command("reader"); } }
             // Live counter of blocked requests; a click opens the site panel with the switch.
             if Shell.web: Rectangle {
@@ -193,7 +195,9 @@ export component Toolbar inherits Rectangle {
     public function focus-omnibox() { omnibox.focus-and-select(); }
     public function blur-omnibox() { omnibox.blur(); }
 
-    height: Shell.compact ? 52px : 60px;
+    out property <length> natural-height: Shell.compact ? 52px : 60px;
+    height: natural-height;
+    clip: true;
     background: Theme.surface;
     private property <length> top: (root.height - 40px) / 2;
     HorizontalLayout {
