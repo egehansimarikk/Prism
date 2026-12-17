@@ -584,6 +584,9 @@ wrap_resource_request_handler! {
                 request.set_header_by_name(Some(&"Sec-GPC".into()), Some(&"1".into()), 1);
             }
             let kind = request.resource_type();
+            if kind == ResourceType::MAIN_FRAME || kind == ResourceType::SUB_FRAME {
+                services.downloads.saw_request(&text(request.url()), text(request.referrer_url()));
+            }
             if kind == ResourceType::MAIN_FRAME {
                 return ReturnValue::CONTINUE;
             }
@@ -856,16 +859,18 @@ wrap_download_handler! {
     struct Downloads;
 
     impl DownloadHandler {
-        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> i32 {
+        fn can_download(&self, _browser: Option<&mut Browser>, url: Option<&CefString>, method: Option<&CefString>) -> i32 {
+            services::get().downloads.saw_method(&opt_text(url), &opt_text(method));
             1
         }
 
         fn on_before_download(
-            &self, _browser: Option<&mut Browser>, download_item: Option<&mut DownloadItem>, suggested_name: Option<&CefString>,
+            &self, browser: Option<&mut Browser>, download_item: Option<&mut DownloadItem>, suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
         ) -> i32 {
             let (Some(item), Some(callback)) = (download_item, callback) else { return 0 };
-            services::get().downloads.begin(item, &opt_text(suggested_name), callback);
+            let page = browser.and_then(|b| b.main_frame()).map(|f| text(f.url())).unwrap_or_default();
+            services::get().downloads.begin(item, &opt_text(suggested_name), &page, callback);
             1
         }
 

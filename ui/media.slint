@@ -1,0 +1,212 @@
+// The Now Playing card of the media popover: cover art over a blurred, dimmed copy of itself,
+// so everything on it is drawn light in both themes.
+import { Theme, Icons, Icon, Motion } from "theme.slint";
+import { Shell, MediaRow } from "state.slint";
+
+global Card {
+    out property <color> text: #ffffff;
+    out property <color> text-dim: #ffffffc0;
+    out property <color> scrim: rgba(15, 15, 20, 0.6);
+    // The dark scheme's accent reads on the scrim in both themes.
+    out property <color> accent: Theme.dark-primary;
+}
+
+component CardButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> filled;
+    callback clicked();
+
+    width: root.filled ? 48px : 40px;
+    height: self.width;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.filled ? Card.text : Card.text.with-alpha(ta.pressed && root.enabled ? 0.24 : ta.has-hover && root.enabled ? 0.14 : 0);
+        transform-scale: ta.pressed && root.enabled ? 0.92 : root.filled && ta.has-hover ? 1.06 : 1;
+        animate background, transform-scale { duration: Motion.fast; easing: ease-out; }
+    }
+    Icon {
+        icon: root.icon;
+        size: root.filled ? 26px : 22px;
+        tint: root.filled ? #141218 : root.enabled ? Card.text : Card.text.with-alpha(0.38);
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Elapsed time, the bar and the duration. A drag moves the thumb by itself and reports once, on
+// release, so the page's reports cannot pull it back meanwhile.
+component Scrubber inherits VerticalLayout {
+    in property <float> position;
+    in property <float> duration;
+    in property <bool> live;
+    callback seek(float);
+
+    property <bool> seekable: root.duration > 0;
+    property <bool> dragging;
+    property <float> drag-to;
+    property <float> shown: root.dragging ? root.drag-to : clamp(root.position, 0, root.duration);
+    property <float> progress: root.seekable ? root.shown / root.duration : 0;
+
+    pure function two(n: int) -> string { (n < 10 ? "0" : "") + n; }
+    pure function clock(seconds: float) -> string {
+        floor(seconds / 3600) > 0
+            ? floor(seconds / 3600) + ":" + root.two(Math.mod(floor(seconds / 60), 60)) + ":" + root.two(Math.mod(floor(seconds), 60))
+            : floor(seconds / 60) + ":" + root.two(Math.mod(floor(seconds), 60));
+    }
+
+    bar := Rectangle {
+        height: 20px;
+        accessible-role: slider;
+        accessible-label: "Seek";
+        accessible-enabled: root.seekable;
+        accessible-value: round(root.shown);
+        accessible-value-minimum: 0;
+        accessible-value-maximum: root.duration;
+        accessible-value-step: 5;
+        accessible-action-increment => { if (root.seekable) { root.seek(min(root.duration, root.position + 5)); } }
+        accessible-action-decrement => { if (root.seekable) { root.seek(max(0, root.position - 5)); } }
+
+        property <bool> active: root.seekable && (touch.has-hover || root.dragging);
+
+        track := Rectangle {
+            height: bar.active ? 6px : 4px;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height / 2;
+            background: Card.text.with-alpha(0.24);
+            animate height { duration: Motion.fast; easing: ease-out; }
+
+            Rectangle {
+                x: 0;
+                width: parent.width * root.progress;
+                border-radius: parent.border-radius;
+                background: Card.accent;
+            }
+        }
+        if root.seekable: Rectangle {
+            width: bar.active ? 14px : 8px;
+            height: self.width;
+            x: parent.width * root.progress - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: Card.text;
+            animate width { duration: Motion.fast; easing: ease-out; }
+        }
+        touch := TouchArea {
+            enabled: root.seekable;
+            mouse-cursor: self.enabled ? pointer : default;
+            function follow() { root.drag-to = clamp(self.mouse-x / self.width, 0, 1) * root.duration; }
+            moved => { if (root.dragging) { self.follow(); } }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.follow();
+                    root.dragging = true;
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                    root.seek(root.drag-to);
+                    root.dragging = false;
+                } else if event.kind == PointerEventKind.cancel {
+                    root.dragging = false;
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        Text {
+            text: root.seekable ? root.clock(root.shown) : root.live ? "● LIVE" : "";
+            horizontal-stretch: 1;
+            font-size: Theme.label-sm;
+            color: Card.text-dim;
+        }
+        Text {
+            text: root.seekable ? root.clock(root.duration) : "";
+            font-size: Theme.label-sm;
+            color: Card.text-dim;
+        }
+    }
+}
+
+export component NowPlaying inherits Rectangle {
+    in property <MediaRow> entry;
+
+    clip: true;
+    border-radius: Theme.shape-lg;
+    height: content.preferred-height;
+
+    // Shown as it is without artwork.
+    Rectangle {
+        background: @linear-gradient(135deg, #4f378b 0%, #2b2930 55%, #633b48 100%);
+    }
+    if root.entry.has-art: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.entry.backdrop;
+        image-fit: cover;
+    }
+    Rectangle { background: Card.scrim; }
+
+    content := VerticalLayout {
+        padding: 16px;
+        padding-bottom: 12px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            Rectangle {
+                width: 72px;
+                height: 72px;
+                border-radius: Theme.shape-md;
+                clip: true;
+                background: #ffffff1f;
+                if !root.entry.has-art: Icon { icon: Icons.music; size: 32px; tint: Card.text-dim; }
+                if root.entry.has-art: Image { width: parent.width; height: parent.height; source: root.entry.thumb; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: root.entry.title;
+                    overflow: elide;
+                    min-width: 0px;
+                    font-size: Theme.title-md;
+                    font-weight: 600;
+                    color: Card.text;
+                    accessible-role: button;
+                    accessible-label: "Show the tab playing " + root.entry.title;
+                    accessible-action-default => { Shell.item("media-show", root.entry.view); }
+                    TouchArea { mouse-cursor: pointer; clicked => { Shell.item("media-show", root.entry.view); } }
+                }
+                Text { text: root.entry.artist; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Card.text-dim; }
+            }
+        }
+
+        Scrubber {
+            position: root.entry.position;
+            duration: root.entry.duration;
+            live: root.entry.live;
+            seek(seconds) => { Shell.media-seek(root.entry.view, seconds); }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 16px;
+            VerticalLayout {
+                alignment: center;
+                CardButton { icon: Icons.skip-previous; label: "Previous"; enabled: root.entry.previous; clicked => { Shell.item("media-previous", root.entry.view); } }
+            }
+            CardButton { icon: root.entry.playing ? Icons.pause : Icons.play; label: root.entry.playing ? "Pause" : "Play"; filled: true; clicked => { Shell.item("media-toggle", root.entry.view); } }
+            VerticalLayout {
+                alignment: center;
+                CardButton { icon: Icons.skip-next; label: "Next"; enabled: root.entry.next; clicked => { Shell.item("media-next", root.entry.view); } }
+            }
+        }
+    }
+}

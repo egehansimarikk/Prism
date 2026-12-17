@@ -1,8 +1,10 @@
 //! What is playing, for the media hub in the toolbar and, over MPRIS, for the
 //! desktop (media keys, lock screen, Plasma's player widget).
 
+pub mod art;
+
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -18,9 +20,15 @@ pub struct State {
     pub artist: String,
     pub album: String,
     pub art: String,
+    /// The address of the document with the player.
+    #[serde(default)]
+    pub page: String,
     /// Seconds.
     pub position: f64,
     pub duration: f64,
+    /// Endless: there is no duration and nothing to seek in.
+    #[serde(default)]
+    pub live: bool,
     pub next: bool,
     pub previous: bool,
     pub audible: bool,
@@ -49,6 +57,12 @@ fn art_uri(path: &std::path::Path) -> Option<String> {
     url::Url::from_file_path(path).ok().map(String::from)
 }
 
+/// Where a seek to `seconds` lands, or `None` when the player cannot be sought (live, or of
+/// unknown length).
+pub fn seek_target(seconds: f64, duration: f64) -> Option<f64> {
+    (seconds.is_finite() && duration.is_finite() && duration > 0.0).then(|| seconds.clamp(0.0, duration))
+}
+
 fn art_dir() -> Option<std::path::PathBuf> {
     dirs::cache_dir().map(|d| d.join("prism"))
 }
@@ -61,6 +75,7 @@ fn art_file_name(url: &str, content_type: &str) -> String {
         "image/png" => "png",
         "image/webp" => "webp",
         "image/gif" => "gif",
+        "image/avif" => "avif",
         "image/svg+xml" => "svg",
         _ => "jpg",
     };
@@ -69,32 +84,75 @@ fn art_file_name(url: &str, content_type: &str) -> String {
 
 const ART_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// Download `url` to the cache directory; older artwork files are removed.
-async fn download_art(url: &str) -> anyhow::Result<std::path::PathBuf> {
-    let dir = art_dir().ok_or_else(|| anyhow::anyhow!("no cache directory"))?;
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build()?;
+struct Found {
+    url: String,
+    content_type: String,
+    body: Vec<u8>,
+    pictures: Option<art::Pictures>,
+}
+
+async fn download(client: &reqwest::Client, url: &str) -> anyhow::Result<(String, Vec<u8>)> {
     let mut response = client.get(url).send().await?.error_for_status()?;
     let kind = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     if !kind.is_empty() && !kind.starts_with("image/") {
-        anyhow::bail!("not an image");
+        anyhow::bail!("not an image ({kind})");
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         body.extend_from_slice(&chunk);
         anyhow::ensure!(body.len() <= ART_MAX_BYTES, "artwork too large");
     }
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(art_file_name(url, &kind));
-    tokio::fs::write(&path, &body).await?;
-    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with("mpris-art.") && entry.path() != path {
-                drop(tokio::fs::remove_file(entry.path()).await);
+    Ok((kind, body))
+}
+
+/// The first of `candidates` that can be decoded. Failing that, the first that downloaded at all:
+/// the desktop may know a format that Prism does not.
+async fn find_art(candidates: &[String]) -> Option<Found> {
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).user_agent(concat!("Prism/", env!("CARGO_PKG_VERSION"))).build().ok()?;
+    let mut undecoded = None;
+    for url in candidates {
+        // Without the query, which only holds signatures.
+        let name = url.split('?').next().unwrap_or(url);
+        let (content_type, body) = match download(&client, url).await {
+            Ok(found) => found,
+            Err(err) => {
+                eprintln!("prism: artwork: {name}: {err:#}");
+                continue;
             }
+        };
+        let letterboxed = art::is_letterboxed(url);
+        let decoding = tokio::task::spawn_blocking(move || (art::decode(&body, letterboxed), body));
+        let Ok((pictures, body)) = decoding.await else { continue };
+        let decoded = pictures.is_some();
+        let found = Found { url: url.clone(), content_type, body, pictures };
+        if decoded {
+            return Some(found);
+        }
+        eprintln!("prism: artwork: {name}: cannot decode {}", found.content_type);
+        undecoded.get_or_insert(found);
+    }
+    undecoded
+}
+
+/// Write the picture to the cache directory, for desktops.
+async fn store_art(found: &Found) -> anyhow::Result<std::path::PathBuf> {
+    let dir = art_dir().ok_or_else(|| anyhow::anyhow!("no cache directory"))?;
+    tokio::fs::create_dir_all(&dir).await?;
+    let path = dir.join(art_file_name(&found.url, &found.content_type));
+    tokio::fs::write(&path, &found.body).await?;
+    Ok(path)
+}
+
+/// Remove the artwork files that no cache entry points at.
+async fn remove_old_art(keep: Vec<String>) {
+    let Some(dir) = art_dir() else { return };
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let old = entry.file_name().to_string_lossy().starts_with("mpris-art.");
+        if old && art_uri(&entry.path()).is_some_and(|uri| !keep.contains(&uri)) {
+            drop(tokio::fs::remove_file(entry.path()).await);
         }
     }
-    Ok(path)
 }
 
 struct Session {
@@ -105,16 +163,15 @@ struct Session {
     state: State,
     /// Higher = played more recently.
     order: u64,
-    /// The remote artwork the cached file below belongs to.
-    art_source: String,
-    /// `file://` URI of the downloaded artwork.
-    art_local: Option<String>,
 }
 
 #[derive(Default)]
 struct Inner {
     sessions: HashMap<ViewId, Session>,
     next: u64,
+    art: art::Cache,
+    /// A position the desktop has not been told about yet (MPRIS `Seeked`).
+    seeked: Option<i64>,
 }
 
 #[derive(Default)]
@@ -132,7 +189,10 @@ impl Media {
         self.apply(view.id, Some(view.clone()), origin, state);
     }
 
-    pub(crate) fn apply(&self, id: ViewId, view: Option<View>, origin: Origin, state: State) {
+    pub(crate) fn apply(&self, id: ViewId, view: Option<View>, origin: Origin, mut state: State) {
+        // From here on `art` is the first place to look, and what the picture is cached under.
+        let artwork = art::candidates(&state.art, &state.page);
+        state.art = artwork.first().cloned().unwrap_or_default();
         {
             let mut inner = self.lock();
             if state.gone {
@@ -150,39 +210,44 @@ impl Media {
                 }
                 let started = state.playing && !previous.is_some_and(|p| p.state.playing);
                 let order = if started { next } else { previous.map_or(0, |p| p.order) };
-                let (art_source, art_local) = match previous {
-                    Some(p) if p.art_source == state.art => (p.art_source.clone(), p.art_local.clone()),
-                    _ => (state.art.clone(), None),
-                };
-                let wanted = art_local.is_none() && !state.art.is_empty();
-                let art = state.art.clone();
-                inner.sessions.insert(id, Session { id, view, origin, state, order, art_source, art_local });
-                if wanted {
-                    self.fetch_art(id, art);
+                let key = state.art.clone();
+                inner.sessions.insert(id, Session { id, view, origin, state, order });
+                if !key.is_empty() {
+                    let Inner { sessions, art: cache, .. } = &mut *inner;
+                    let in_use: Vec<&str> = sessions.values().map(|s| s.state.art.as_str()).collect();
+                    if cache.claim(&key, &in_use) {
+                        self.fetch_art(artwork);
+                    }
                 }
             }
         }
         self.notify();
     }
 
-    /// Fetch the artwork in the background; MPRIS shows it once it is a local file.
-    fn fetch_art(&self, view: ViewId, url: String) {
-        if !url.starts_with("http") {
-            return;
-        }
-        let services = crate::services::get();
+    /// Fetch and decode the artwork in the background.
+    fn fetch_art(&self, candidates: Vec<String>) {
+        // Tests that run without the app have nothing to fetch with.
+        let Some(services) = crate::services::try_get() else { return };
         services.runtime.spawn(async move {
-            let Ok(path) = download_art(&url).await else { return };
+            let Some(found) = find_art(&candidates).await else { return };
+            let Ok(path) = store_art(&found).await.inspect_err(|err| eprintln!("prism: artwork: could not be saved: {err}")) else { return };
+            let url = &candidates[0];
             let media = &crate::services::get().media;
-            {
+            let keep: Vec<String> = {
                 let mut inner = media.lock();
-                match inner.sessions.get_mut(&view) {
-                    Some(session) if session.art_source == url => session.art_local = art_uri(&path),
-                    _ => return,
+                if !inner.art.fill(url, art::Art { uri: art_uri(&path), pictures: found.pictures.map(Arc::new) }) {
+                    return;
                 }
-            }
+                inner.art.uris().into_iter().map(String::from).collect()
+            };
+            remove_old_art(keep).await;
             media.notify();
         });
+    }
+
+    /// What has been fetched of the artwork at `url`.
+    pub fn art(&self, url: &str) -> art::Art {
+        self.lock().art.get(url)
     }
 
     pub fn forget(&self, view: ViewId) {
@@ -216,16 +281,32 @@ impl Media {
     /// The current session with its local artwork.
     fn current_with_art(&self) -> Option<(ViewId, State, Option<String>)> {
         let (view, state) = self.current()?;
-        let art = self.lock().sessions.get(&view).and_then(|s| s.art_local.clone());
+        let art = self.art(&state.art).uri;
         Some((view, state, art))
     }
 
-    /// `play`, `pause`, `toggle`, `next`, `previous` or `seek` (to `seconds`).
-    pub fn command(&self, view: ViewId, what: &str, seconds: f64) {
+    /// `play`, `pause`, `toggle`, `next`, `previous` or `volume` (to `value`). Seeking is
+    /// [`seek`](Self::seek).
+    pub fn command(&self, view: ViewId, what: &str, value: f64) {
         let target = self.lock().sessions.get(&view).and_then(|s| Some((s.view.clone()?, s.origin.clone())));
         if let Some((view, origin)) = target {
-            cdp::reply(&view, &origin, &json!({ "t": "media", "do": what, "to": seconds }));
+            cdp::reply(&view, &origin, &json!({ "t": "media", "do": what, "to": value }));
         }
+    }
+
+    /// Jump to `seconds`, kept within the track. Ignored for live streams.
+    pub fn seek(&self, view: ViewId, seconds: f64) {
+        let to = {
+            let mut inner = self.lock();
+            let Some(session) = inner.sessions.get_mut(&view) else { return };
+            let Some(to) = seek_target(seconds, session.state.duration) else { return };
+            // Shown at once; the page confirms it with its next report.
+            session.state.position = to;
+            inner.seeked = Some(micros(to));
+            to
+        };
+        self.command(view, "seek", to);
+        self.notify();
     }
 
     fn command_current(&self, what: &str, seconds: f64) {
@@ -264,6 +345,10 @@ impl Media {
     async fn emit_changes(&self, bus: &zbus::Connection) -> zbus::Result<()> {
         let player = bus.object_server().interface::<_, Player>(PATH).await?;
         let (signals, player) = (player.signal_emitter(), player.get().await);
+        let seeked = self.lock().seeked.take();
+        if let Some(position) = seeked {
+            Player::seeked(signals, position).await?;
+        }
         player.playback_status_changed(signals).await?;
         player.metadata_changed(signals).await?;
         player.can_play_changed(signals).await?;
@@ -326,7 +411,7 @@ fn metadata(view: ViewId, state: &State, local_art: Option<&str>) -> HashMap<Str
             out.insert(key.to_string(), value);
         }
     };
-    if let Ok(track) = ObjectPath::try_from(format!("/org/prism/track/{view}")) {
+    if let Ok(track) = ObjectPath::try_from(track_path(view)) {
         put("mpris:trackid", track.into());
     }
     put("xesam:title", state.title.as_str().into());
@@ -342,6 +427,10 @@ fn metadata(view: ViewId, state: &State, local_art: Option<&str>) -> HashMap<Str
         put("mpris:length", micros(state.duration).into());
     }
     out
+}
+
+fn track_path(view: ViewId) -> String {
+    format!("/org/prism/track/{view}")
 }
 
 fn micros(seconds: f64) -> i64 {
@@ -370,12 +459,20 @@ impl Player {
     }
     fn seek(&self, offset: i64) {
         if let Some((view, state)) = self.0.current() {
-            self.0.command(view, "seek", (state.position + offset as f64 / 1e6).max(0.0));
+            self.0.seek(view, state.position + offset as f64 / 1e6);
         }
     }
-    fn set_position(&self, _track: ObjectPath<'_>, position: i64) {
-        self.0.command_current("seek", position as f64 / 1e6);
+    fn set_position(&self, track: ObjectPath<'_>, position: i64) {
+        // The specification: a stale track or a position outside it is ignored.
+        if let Some((view, state)) = self.0.current()
+            && track.as_str() == track_path(view)
+            && (0..=micros(state.duration)).contains(&position)
+        {
+            self.0.seek(view, position as f64 / 1e6);
+        }
     }
+    #[zbus(signal)]
+    async fn seeked(emitter: &zbus::object_server::SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
     fn open_uri(&self, _uri: String) {}
 
     #[zbus(property)]
@@ -474,6 +571,75 @@ mod tests {
         assert_ne!(a, art_file_name("https://x.test/b.jpg", "image/png"));
         assert!(art_file_name("https://x.test/a", "").ends_with(".jpg"));
         assert!(art_file_name("https://x.test/a", "image/webp; charset=x").ends_with(".webp"));
+    }
+
+    #[test]
+    fn seeking_stays_within_the_track() {
+        assert_eq!(seek_target(30.0, 100.0), Some(30.0));
+        assert_eq!(seek_target(-5.0, 100.0), Some(0.0));
+        assert_eq!(seek_target(500.0, 100.0), Some(100.0));
+        assert_eq!(seek_target(10.0, 0.0), None, "no duration: live or unknown");
+        assert_eq!(seek_target(10.0, f64::INFINITY), None);
+        assert_eq!(seek_target(10.0, f64::NAN), None);
+        assert_eq!(seek_target(f64::NAN, 100.0), None);
+    }
+
+    #[test]
+    fn a_seek_shows_at_once_and_live_streams_ignore_it() {
+        let media = Media::default();
+        let origin = Origin { session: None, context: 1 };
+        media.apply(1, None, origin.clone(), State { duration: 100.0, position: 5.0, ..State::default() });
+        media.seek(1, 250.0);
+        assert_eq!(media.list()[0].1.position, 100.0);
+        media.apply(1, None, origin, State { live: true, position: 5.0, ..State::default() });
+        media.seek(1, 50.0);
+        assert_eq!(media.list()[0].1.position, 5.0);
+    }
+
+    /// A server on this machine: `/avif` is a picture that cannot be decoded, `/png` one that can.
+    fn picture_server() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0; 2048];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let (status, kind, body) = if request.starts_with("GET /png") {
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::new(8, 8).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                    ("200 OK", "image/png", png.into_inner())
+                } else if request.starts_with("GET /avif") {
+                    ("200 OK", "image/avif", b"\0\0\0\x1cftypavif".to_vec())
+                } else {
+                    ("404 Not Found", "text/plain", Vec::new())
+                };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                drop(stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)));
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_cannot_be_used_gives_way_to_the_next() {
+        let base = picture_server();
+        let urls = |paths: &[&str]| paths.iter().map(|p| format!("{base}/{p}")).collect::<Vec<_>>();
+        let found = find_art(&urls(&["missing", "avif", "png"])).await.unwrap();
+        assert!(found.url.ends_with("/png") && found.pictures.is_some());
+        let found = find_art(&urls(&["avif", "missing"])).await.unwrap();
+        assert!(found.url.ends_with("/avif") && found.pictures.is_none(), "still offered to the desktop");
+        assert!(find_art(&urls(&["missing"])).await.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn decodes_a_real_youtube_thumbnail() {
+        let found = find_art(&art::candidates("", "https://www.youtube.com/watch?v=8CEkbJwdWCA")).await.unwrap();
+        let pictures = found.pictures.unwrap();
+        assert_eq!(found.content_type, "image/jpeg");
+        assert_eq!((pictures.thumb.width(), pictures.backdrop.width()), (144, 96));
     }
 
     #[test]

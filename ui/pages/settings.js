@@ -48,7 +48,9 @@ function general() {
     row("Default browser", data.default ? "Links from other apps open in Prism." : "Another browser opens links from other apps.", !data.default && button("Make default", async () => { data = await api("settings/default-browser"); await drawSection("general"); }))),
   h("h2", {}, "Downloads"), card(
     row("Download folder", d.download_dir, button("Change…", async () => { data = await api("settings/download-folder"); await drawSection("general"); })),
-    flag("downloads", "ask_where_to_save", "Ask where to save each file")),
+    flag("downloads", "ask_where_to_save", "Ask where to save each file"),
+    row("Connections per file", "Large files are fetched in this many parts at once, if the server allows it.", number(d.segments, 1, 16, "Connections per file", (n) => change({ downloads: { segments: n } }))),
+    row("Large files at once", "Further ones wait for their turn.", number(d.max_active, 1, 10, "Large files at once", (n) => change({ downloads: { max_active: n } })))),
   h("h2", {}, "Performance"), card(
     flag("tabs", "sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
     data.config.tabs.sleep_enabled && row("Sleep after", "Minutes without use. Pinned tabs and tabs that play sound stay awake.", number(data.config.tabs.sleep_minutes, 1, 1440, "Minutes", (n) => change({ tabs: { sleep_minutes: n } }))),

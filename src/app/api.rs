@@ -305,14 +305,15 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 .iter()
                 .map(|r| {
                     json!({ "id": r.id, "name": r.name, "url": r.url, "path": r.path, "state": r.state, "progress": r.progress(),
-                            "detail": r.detail(), "exists": r.exists, "when": format_relative(r.started_at) })
+                            "detail": r.detail(), "exists": r.exists, "when": format_relative(r.started_at), "speed": r.speed,
+                            "threads": r.threads, "sha256": r.sha256, "check": r.check })
                 })
                 .collect())
         }
         "downloads/act" => {
             let id = id(body)?;
             let path = || -> Result<PathBuf> {
-                services.downloads.rows(500).into_iter().find(|r| r.id == id).map(|r| r.path).context("The download is not in the list.")
+                services.downloads.find(id).map(|r| r.path).context("The download is not in the list.")
             };
             match text(body, "what") {
                 "pause" => services.downloads.pause(id),
@@ -321,17 +322,20 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 "open" => desktop::open_path(&path()?),
                 "folder" => wait(desktop::show_in_folder(&path()?)),
                 "retry" => {
-                    let url = services.downloads.rows(500).into_iter().find(|r| r.id == id).map(|r| r.url).unwrap_or_default();
-                    on_ui_thread(move |app| app.download(&url));
+                    if !services.downloads.retry(id) {
+                        let url = services.downloads.url(id).context("The download is not in the list.")?;
+                        on_ui_thread(move |app| app.download(&url));
+                    }
                 }
-                "remove" => drop(db().delete_download(id)?),
+                "verify" => services.downloads.verify(id, text(body, "expected")),
+                "remove" => services.downloads.forget(id)?,
                 other => bail!("unknown action {other:?}"),
             }
             on_every_window(App::refresh_downloads);
             done
         }
         "downloads/clear" => {
-            db().clear_finished_downloads()?;
+            services.downloads.forget_since(0)?;
             on_every_window(App::refresh_downloads);
             done
         }
@@ -469,7 +473,7 @@ fn clear(body: &Value) -> Result<Value> {
         db().clear_history(since)?;
     }
     if body["downloads"] == true {
-        db().clear_downloads(since)?;
+        services::get().downloads.forget_since(since)?;
     }
     if body["cookies"] == true {
         clear_cookies();

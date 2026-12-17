@@ -1,8 +1,8 @@
 :root {
   color-scheme: light;
   /* Motion tokens, the same as the window's (ui/theme.slint). */
-  --fast:110ms; --medium:180ms; --spring:220ms;
-  --decelerate:cubic-bezier(.2,0,0,1); --springy:cubic-bezier(.34,1.56,.64,1);
+  --fast:160ms; --medium:260ms; --slow:320ms; --spring:320ms; --exit:180ms;
+  --decelerate:cubic-bezier(.2,0,0,1); --springy:cubic-bezier(.34,1.45,.64,1);
   --bg:#fef7ff; --card:#f7f2fa; --card-hi:#ece6f0; --fg:#1d1b20; --muted:#49454f; --outline:#79747e; --line:#cac4d0; --error:#b3261e; --on-error:#fff; --ok:#1b6e33;
 }
 @media (prefers-color-scheme: dark) {
@@ -107,8 +107,8 @@ details > summary:hover { color:var(--primary); }
 .hero p { color:var(--muted); margin-top:8px; font-size:16px; }
 
 /* Dialogs and the toast arrive; they are removed or hidden at once. */
-dialog[open] { transition:opacity var(--medium) var(--decelerate), transform var(--medium) var(--decelerate); }
-dialog[open]::backdrop { transition:opacity var(--medium) var(--decelerate); }
+dialog[open] { transition:opacity var(--slow) var(--decelerate), transform var(--slow) var(--decelerate); }
+dialog[open]::backdrop { transition:opacity var(--slow) var(--decelerate); }
 #toast:popover-open { transition:opacity var(--medium) var(--decelerate), translate var(--medium) var(--decelerate); }
 @starting-style {
   dialog[open] { opacity:0; transform:scale(.94); }
@@ -116,3 +116,9 @@ dialog[open]::backdrop { transition:opacity var(--medium) var(--decelerate); }
   #toast:popover-open { opacity:0; translate:0 8px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after, ::backdrop { transition:none !important; animation:none !important; } }
+
+/* Downloads: the segment badge and the SHA-256 check. */
+.badge { display:inline-block; margin-left:8px; padding:1px 8px; border-radius:8px; font-size:11px; font-weight:600; vertical-align:middle; background:color-mix(in srgb, var(--primary) 16%, transparent); color:var(--primary); }
+.check { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+.check code { font-size:12px; color:var(--muted); overflow-wrap:anywhere; user-select:all; }
+.check input.hash { width:100%; font-family:monospace; }

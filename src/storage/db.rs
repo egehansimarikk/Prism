@@ -161,9 +161,9 @@ impl Database {
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        // A crash leaves downloads "in progress" forever; they cannot resume.
-        conn.execute("UPDATE downloads SET state = 'failed' WHERE state = 'in_progress'", [])?;
-        Ok(Self { conn })
+        let db = Self { conn };
+        db.fail_interrupted_downloads()?;
+        Ok(db)
     }
 
     // ---------------- History ----------------
@@ -387,26 +387,46 @@ impl Database {
             "SELECT id, filename, url, save_path, total_bytes, received_bytes, state, started_at
              FROM downloads ORDER BY started_at DESC, id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
-            let path: String = r.get(3)?;
-            let state: String = r.get(6)?;
-            Ok(DownloadRecord {
-                id: r.get(0)?,
-                filename: r.get(1)?,
-                url: r.get(2)?,
-                save_path: PathBuf::from(path),
-                total_bytes: r.get::<_, i64>(4)?.max(0) as u64,
-                received_bytes: r.get::<_, i64>(5)?.max(0) as u64,
-                state: DownloadState::parse(&state),
-                started_at: r.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit as i64], download_record)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// "Clear List": forget every download that is not running. Files stay on disk.
-    pub fn clear_finished_downloads(&self) -> Result<usize> {
-        Ok(self.conn.execute("DELETE FROM downloads WHERE state <> 'in_progress'", [])?)
+    pub fn download(&self, id: i64) -> Result<Option<DownloadRecord>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, filename, url, save_path, total_bytes, received_bytes, state, started_at
+             FROM downloads WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], download_record).optional()?)
+    }
+
+    /// The file is where it belongs, possibly under another name than planned.
+    pub fn finish_download(&self, id: i64, filename: &str, save_path: &Path, total: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE downloads SET filename = ?2, save_path = ?3, total_bytes = ?4, received_bytes = ?4, state = 'completed' WHERE id = ?1",
+            params![id, filename, save_path.to_string_lossy(), total as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Whether an unfinished download other than `except` writes to `save_path`.
+    pub fn download_under_way(&self, save_path: &Path, except: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE save_path = ?1 AND id <> ?2 AND state = 'in_progress')",
+            params![save_path.to_string_lossy(), except],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// At start: what was in progress stays so only if it can be resumed.
+    fn fail_interrupted_downloads(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare("SELECT id, save_path FROM downloads WHERE state = 'in_progress'")?;
+        let interrupted: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        for (id, path) in interrupted {
+            if !crate::downloads::segmented::meta_path(Path::new(&path)).exists() {
+                self.conn.execute("UPDATE downloads SET state = 'failed' WHERE id = ?1", params![id])?;
+            }
+        }
+        Ok(())
     }
 
     /// Forget one finished download (the file stays on disk). Running downloads are kept.
@@ -414,11 +434,28 @@ impl Database {
         Ok(self.conn.execute("DELETE FROM downloads WHERE id = ?1 AND state <> 'in_progress'", params![id])? > 0)
     }
 
+    /// "Clear List": forget what is not running and started at or after `since`.
+    /// Files stay on disk.
     pub fn clear_downloads(&self, since: i64) -> Result<usize> {
         Ok(self
             .conn
             .execute("DELETE FROM downloads WHERE started_at >= ?1 AND state <> 'in_progress'", params![since])?)
     }
+}
+
+fn download_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
+    let path: String = r.get(3)?;
+    let state: String = r.get(6)?;
+    Ok(DownloadRecord {
+        id: r.get(0)?,
+        filename: r.get(1)?,
+        url: r.get(2)?,
+        save_path: PathBuf::from(path),
+        total_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+        received_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+        state: DownloadState::parse(&state),
+        started_at: r.get(7)?,
+    })
 }
 
 /// Schema 8: number the bookmarks of an older database in the order they were
@@ -601,6 +638,22 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_keeps_only_resumable_downloads_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        let (kept, lost) = (dir.path().join("kept.bin"), dir.path().join("lost.bin"));
+        std::fs::write(crate::downloads::segmented::meta_path(&kept), "{}").unwrap();
+        let db = Database::open(&path).unwrap();
+        let a = db.insert_download("kept.bin", "https://x/k", &kept, 10).unwrap();
+        let b = db.insert_download("lost.bin", "https://x/l", &lost, 10).unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.download(a).unwrap().unwrap().state, DownloadState::InProgress);
+        assert_eq!(db.download(b).unwrap().unwrap().state, DownloadState::Failed);
+        assert!(db.download_under_way(&kept, b).unwrap() && !db.download_under_way(&kept, a).unwrap());
+    }
+
+    #[test]
     fn downloads_are_kept_while_running() {
         let db = Database::open_in_memory().unwrap();
         let id = db.insert_download("a.zip", "https://x/a.zip", Path::new("/tmp/a.zip"), 10).unwrap();
@@ -612,7 +665,7 @@ mod tests {
         assert!(db.delete_download(id).unwrap());
         assert!(!db.delete_download(id).unwrap());
         db.update_download(running, 3, 10, DownloadState::Canceled).unwrap();
-        assert_eq!(db.clear_finished_downloads().unwrap(), 1);
+        assert_eq!(db.clear_downloads(0).unwrap(), 1);
     }
 
     #[test]

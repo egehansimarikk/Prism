@@ -70,7 +70,7 @@ pub fn init(profiles: Profiles, profile: &Profile) -> Result<&'static Services> 
         vault: Vault::new(&profile.id, &dir, &db),
         userscripts: Userscripts::load(&db, dir.join("userscripts"), &config),
         extensions: Manager::new(dir.join("extensions")),
-        downloads: Downloads::default(),
+        downloads: Downloads::new(config.downloads.max_active),
         media: Media::default(),
         token: crate::vault::random::<16>()?.iter().map(|b| format!("{b:02x}")).collect(),
         config: RwLock::new(Arc::new(config)),
@@ -126,6 +126,9 @@ impl Services {
         }
         if old.privacy.block_third_party_cookies != new.privacy.block_third_party_cookies {
             self.sites.apply_global(&new);
+        }
+        if old.downloads.max_active != new.downloads.max_active {
+            self.downloads.set_max_active(new.downloads.max_active);
         }
         if old.extensions != new.extensions {
             self.userscripts.rebuild(&new);

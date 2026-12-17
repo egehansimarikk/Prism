@@ -356,14 +356,19 @@ impl App {
             "download-pause" => downloads.pause(number),
             "download-resume" => downloads.resume(number),
             "download-cancel" => downloads.cancel(number),
-            "download-open" | "download-folder" | "download-retry" => {
-                let Some(row) = downloads.rows(usize::MAX >> 33).into_iter().find(|r| r.id == number) else { return };
-                match name {
-                    "download-open" => crate::system::desktop::open_path(&row.path),
-                    "download-folder" => {
-                        self.services.runtime.spawn(async move { crate::system::desktop::show_in_folder(&row.path).await });
-                    }
-                    _ => self.download(&row.url),
+            "download-open" | "download-folder" => {
+                let Some(row) = downloads.find(number) else { return };
+                if name == "download-open" {
+                    crate::system::desktop::open_path(&row.path);
+                } else {
+                    self.services.runtime.spawn(async move { crate::system::desktop::show_in_folder(&row.path).await });
+                }
+            }
+            "download-retry" => {
+                if !downloads.retry(number)
+                    && let Some(url) = downloads.url(number)
+                {
+                    self.download(&url);
                 }
             }
 
@@ -376,6 +381,10 @@ impl App {
             "media-previous" => self.services.media.command(number as u32, "previous", 0.0),
             _ => {}
         }
+    }
+
+    pub(super) fn media_seek(&self, view: i32, seconds: f32) {
+        self.services.media.seek(view as u32, f64::from(seconds));
     }
 
     pub(super) fn show_view(&self, view: u32) {

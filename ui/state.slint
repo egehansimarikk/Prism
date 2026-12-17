@@ -1,6 +1,8 @@
 // What the window shows. Rust fills these properties; the components call the
 // commands. `command` names are handled in src/app/commands.rs.
 
+import { Motion } from "theme.slint";
+
 export struct TabRow {
     // 0 = tab, 1 = group header
     kind: int,
@@ -26,6 +28,10 @@ export struct TabRow {
     collapsed: bool,
     // Tabs in the group.
     count: int,
+    // Just opened: grows into place.
+    fresh: bool,
+    // Closed already; the row stays while it shrinks away.
+    closing: bool,
 }
 
 export struct Pane {
@@ -61,8 +67,11 @@ export struct Suggestion {
 
 export struct LinkRow { id: int, title: string, url: string, icon: image, has-icon: bool, initial: string }
 export struct ExtensionButton { id: string, name: string, icon: image, has-icon: bool, initial: string, badge: string, pinned: bool }
-export struct DownloadRow { id: int, name: string, detail: string, state: string, progress: float }
-export struct MediaRow { view: int, title: string, artist: string, playing: bool, next: bool, previous: bool, position: float, time: string }
+// `threads` counts the segments receiving; `check` is "", "hashing", "match", "mismatch" or "error".
+export struct DownloadRow { id: int, name: string, detail: string, state: string, progress: float, threads: int, sha256: string, check: string }
+// `position` and `duration` are seconds; a duration of 0 cannot be sought. `art` is the
+// picture's address, which tells whether the images are still the right ones.
+export struct MediaRow { view: int, title: string, artist: string, playing: bool, next: bool, previous: bool, position: float, duration: float, live: bool, art: string, has-art: bool, thumb: image, backdrop: image }
 export struct PermissionRow { key: string, label: string, value: int }
 export struct ProfileRow { id: string, name: string, avatar: string, color: color, picture: image, has-picture: bool, current: bool }
 export struct MenuRow { id: string, text: string, icon: string, trailing: string, enabled: bool, separator: bool, checked: bool }
@@ -96,6 +105,13 @@ export enum Popover {
 export global Shell {
     // ---------------- Tabs ----------------
     in property <[TabRow]> tabs;
+    // How many rows at the start of `tabs` are pinned.
+    in property <int> pinned-count;
+    // How many rows of `tabs` are on their way out.
+    in property <int> closing-tabs;
+    // How long a tab takes to open and to close, for Rust.
+    out property <duration> tab-open-time: Motion.slow;
+    out property <duration> tab-close-time: Motion.exit;
     in property <bool> vertical;
     in-out property <length> vertical-width: 260px;
     in-out property <string> tab-filter;
@@ -142,6 +158,8 @@ export global Shell {
     in property <[ExtensionButton]> extensions;
     in property <int> downloads-active;
     in property <float> downloads-progress;
+    // All running downloads together, "12.3 MB/s"; empty while nothing moves.
+    in property <string> downloads-speed;
     in property <ProfileRow> profile;
     in property <string> update;
 
@@ -216,6 +234,9 @@ export global Shell {
     callback command(string);
     callback tab-command(string, int);
     callback item(string, string);
+    // Hash a completed download and compare it with the expected SHA-256.
+    callback download-verify(int, string);
+    callback media-seek(int, float);
     callback navigate(string);
     callback navigate-pane(int, string);
     callback pane-command(int, string);

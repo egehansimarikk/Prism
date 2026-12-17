@@ -1,8 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog, Motion, Presence } from "theme.slint";
-import { Shell, Popover, MenuRow, PermissionRow } from "state.slint";
+import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog, Motion, Presence, Chip } from "theme.slint";
+import { Shell, Popover, MenuRow, PermissionRow, DownloadRow } from "state.slint";
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
+import { NowPlaying } from "media.slint";
 import { WebSurface } from "page.slint";
 
 component Row inherits Rectangle {
@@ -61,34 +62,97 @@ component Heading inherits HorizontalLayout {
     if root.action != "": TextButton { y: 4px; text: root.action; clicked => { root.clicked(); } }
 }
 
+component DownloadItem inherits Rectangle {
+    in property <DownloadRow> entry;
+    // The SHA-256 panel under the row.
+    in property <bool> checking;
+    callback check-toggled();
+    private property <bool> running: entry.state == "active" || entry.state == "queued" || entry.state == "paused";
+    height: checking ? 184px : 62px;
+    clip: true;
+    animate height { duration: Motion.fast; easing: ease-out; }
+    background: Theme.on-surface.with-alpha(ta.has-hover && !checking ? 0.06 : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
+    ta := TouchArea { height: 62px; y: 0; enabled: root.entry.state == "completed"; mouse-cursor: self.enabled ? pointer : default; clicked => { Shell.item("download-open", root.entry.id); } }
+    HorizontalLayout {
+        y: 0;
+        height: 62px;
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 4px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.entry.name; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; color: Theme.on-surface; }
+                if root.entry.threads > 0: Chip { height: 18px; text: root.entry.threads == 1 ? "1 thread" : root.entry.threads + " threads"; }
+            }
+            if root.running: LinearProgress { progress: root.entry.progress; }
+            Text { text: root.entry.detail; font-size: Theme.label-md; overflow: elide; min-width: 0px; color: root.entry.state == "failed" ? Theme.error : Theme.on-surface-variant; }
+        }
+        if root.entry.state == "active" || root.entry.state == "queued": IconButton { y: 11px; icon: Icons.pause; tooltip: "Pause"; clicked => { Shell.item("download-pause", root.entry.id); } }
+        if root.entry.state == "paused": IconButton { y: 11px; icon: Icons.play; tooltip: "Resume"; clicked => { Shell.item("download-resume", root.entry.id); } }
+        if root.running: IconButton { y: 11px; icon: Icons.close; tooltip: "Cancel"; clicked => { Shell.item("download-cancel", root.entry.id); } }
+        if root.entry.state == "completed": IconButton { y: 11px; icon: Icons.check; tooltip: "Check SHA-256"; selected: root.checking; clicked => { root.check-toggled(); } }
+        if root.entry.state == "completed": IconButton { y: 11px; icon: Icons.folder; tooltip: "Show in folder"; clicked => { Shell.item("download-folder", root.entry.id); } }
+        if root.entry.state == "failed" || root.entry.state == "canceled": IconButton { y: 11px; icon: Icons.reload; tooltip: "Try again"; clicked => { Shell.item("download-retry", root.entry.id); } }
+    }
+    if root.checking: VerticalLayout {
+        y: 64px;
+        height: 114px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 4px;
+        // Two lines of 32 characters; selectable, to copy.
+        TextInput {
+            text: root.entry.sha256;
+            read-only: true;
+            single-line: false;
+            wrap: char-wrap;
+            height: 34px;
+            font-family: Theme.mono;
+            font-size: Theme.label-md;
+            color: Theme.on-surface-variant;
+            selection-background-color: Theme.primary.with-alpha(0.35);
+        }
+        TextField {
+            placeholder: "Paste the expected SHA-256";
+            monospace: true;
+            accepted(text) => { Shell.download-verify(root.entry.id, text); }
+            edited(text) => { Shell.download-verify(root.entry.id, text); }
+        }
+        Text {
+            height: 20px;
+            font-size: Theme.label-md;
+            text: root.entry.check == "hashing" ? "Computing…"
+                : root.entry.check == "match" ? "The file matches."
+                : root.entry.check == "mismatch" ? "The file does not match."
+                : root.entry.check == "error" ? "The file cannot be read."
+                : "";
+            color: root.entry.check == "mismatch" || root.entry.check == "error" ? Theme.error : Theme.primary;
+        }
+    }
+}
+
 component Downloads inherits Sheet {
     width: 400px;
+    private property <int> checking: -1;
     VerticalLayout {
         padding-bottom: 8px;
-        Heading { text: "Downloads"; action: "Show all"; clicked => { Shell.command("open-downloads"); } }
+        Heading {
+            text: Shell.downloads-speed == "" ? "Downloads" : "Downloads · " + Shell.downloads-speed;
+            action: "Show all";
+            clicked => { Shell.command("open-downloads"); }
+        }
         if Shell.downloads.length == 0: Text { height: 60px; text: "Nothing downloaded yet"; horizontal-alignment: center; vertical-alignment: center; color: Theme.on-surface-variant; }
-        for row in Shell.downloads: Rectangle {
-            height: 62px;
-            background: Theme.on-surface.with-alpha(ta.has-hover ? 0.06 : 0);
-            animate background { duration: Motion.fast; easing: ease-out; }
-            ta := TouchArea { enabled: row.state == "completed"; mouse-cursor: self.enabled ? pointer : default; clicked => { Shell.item("download-open", row.id); } }
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 8px;
-                spacing: 4px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 4px;
-                    Text { text: row.name; overflow: elide; min-width: 0px; color: Theme.on-surface; }
-                    if row.state == "active" || row.state == "paused": LinearProgress { progress: row.progress; }
-                    Text { text: row.detail; font-size: Theme.label-md; overflow: elide; min-width: 0px; color: row.state == "failed" ? Theme.error : Theme.on-surface-variant; }
-                }
-                if row.state == "active": IconButton { y: 11px; icon: Icons.pause; tooltip: "Pause"; clicked => { Shell.item("download-pause", row.id); } }
-                if row.state == "paused": IconButton { y: 11px; icon: Icons.play; tooltip: "Resume"; clicked => { Shell.item("download-resume", row.id); } }
-                if row.state == "active" || row.state == "paused": IconButton { y: 11px; icon: Icons.close; tooltip: "Cancel"; clicked => { Shell.item("download-cancel", row.id); } }
-                if row.state == "completed": IconButton { y: 11px; icon: Icons.folder; tooltip: "Show in folder"; clicked => { Shell.item("download-folder", row.id); } }
-                if row.state == "failed" || row.state == "canceled": IconButton { y: 11px; icon: Icons.reload; tooltip: "Try again"; clicked => { Shell.item("download-retry", row.id); } }
+        for row in Shell.downloads: DownloadItem {
+            entry: row;
+            checking: root.checking == row.id && row.state == "completed";
+            check-toggled => {
+                root.checking = root.checking == row.id ? -1 : row.id;
+                if (root.checking == row.id) { Shell.download-verify(row.id, ""); }
             }
         }
     }
@@ -161,29 +225,8 @@ component SitePanel inherits Sheet {
 component MediaHub inherits Sheet {
     width: 360px;
     VerticalLayout {
-        padding-bottom: 8px;
-        Heading { text: "Media"; }
-        for row in Shell.media: Rectangle {
-            height: 104px;
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 2px;
-                Text { text: row.title; overflow: elide; font-weight: 600; color: Theme.on-surface; TouchArea { mouse-cursor: pointer; clicked => { Shell.item("media-show", row.view); } } }
-                Text { text: row.artist; overflow: elide; font-size: Theme.label-md; color: Theme.on-surface-variant; }
-                HorizontalLayout {
-                    alignment: center;
-                    IconButton { icon: Icons.skip-previous; tooltip: "Previous"; enabled: row.previous; clicked => { Shell.item("media-previous", row.view); } }
-                    IconButton { icon: row.playing ? Icons.pause : Icons.play; selected: true; tooltip: row.playing ? "Pause" : "Play"; clicked => { Shell.item("media-toggle", row.view); } }
-                    IconButton { icon: Icons.skip-next; tooltip: "Next"; enabled: row.next; clicked => { Shell.item("media-next", row.view); } }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    LinearProgress { y: 6px; horizontal-stretch: 1; progress: max(0, row.position); }
-                    Text { text: row.time; font-size: Theme.label-sm; color: Theme.on-surface-variant; }
-                }
-            }
-        }
+        spacing: 1px;
+        for row in Shell.media: NowPlaying { entry: row; }
     }
 }
 

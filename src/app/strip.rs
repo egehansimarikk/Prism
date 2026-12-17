@@ -227,6 +227,15 @@ impl Strip {
         id
     }
 
+    /// Put the tab `id` at position `at`, as far as pins and groups allow.
+    pub fn move_to(&mut self, id: TabId, at: usize) {
+        if let Some(from) = self.index(id) {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(at.min(self.tabs.len()), tab);
+            self.tidy();
+        }
+    }
+
     /// Take a tab out; the second value is the tab that should be shown instead.
     pub fn remove(&mut self, id: TabId) -> Option<(usize, Tab, Option<TabId>)> {
         let index = self.index(id)?;

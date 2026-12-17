@@ -9,7 +9,7 @@ use super::{App, Closed, NEW_TAB, address, in_browser, later, on_ui_thread};
 use crate::cef_engine::view::{Geometry, ViewKind};
 use crate::cef_engine::{View, ViewId};
 use crate::services;
-use crate::ui::{Frame, Popover};
+use crate::ui::{Frame, Popover, TabDrag};
 
 const CLOSED_LIMIT: usize = 30;
 /// A page that does not answer "may I close you?" is closed anyway.
@@ -171,7 +171,12 @@ impl App {
         self.add_tab(Tab { opener, ..Tab::new(url) }, foreground);
     }
 
-    pub(super) fn add_tab(&self, mut tab: Tab, active: bool) -> TabId {
+    pub(super) fn add_tab(&self, tab: Tab, active: bool) -> TabId {
+        self.add_tab_at(tab, active, None)
+    }
+
+    /// `at` puts the tab there instead of next to its opener or at the end.
+    fn add_tab_at(&self, mut tab: Tab, active: bool, at: Option<usize>) -> TabId {
         // An app window has one page; everything else opens in the browser.
         if self.is_app() && !self.strip.borrow().tabs.is_empty() {
             tab.opener = None;
@@ -192,6 +197,10 @@ impl App {
         }
         let sleeping = tab.view.is_none();
         let id = self.strip.borrow_mut().insert(tab);
+        if let Some(at) = at {
+            self.strip.borrow_mut().move_to(id, at);
+        }
+        self.animate_open(id);
         if active || self.strip.borrow().active_tab().is_none() {
             self.select(id);
         } else {
@@ -201,6 +210,31 @@ impl App {
             self.sync();
         }
         id
+    }
+
+    /// Let the row of a tab that is about to appear grow into place.
+    fn animate_open(&self, id: TabId) {
+        // Nothing to watch before the window is up.
+        if !self.ready.get() {
+            return;
+        }
+        self.entering.borrow_mut().insert(id);
+        let time = Duration::from_millis(self.shell().get_tab_open_time() as u64);
+        later(time, move |app| {
+            app.entering.borrow_mut().remove(&id);
+            app.sync_tabs();
+        });
+    }
+
+    /// Keep the row of a closed tab on screen while it shrinks away.
+    fn animate_close(&self, id: TabId) {
+        self.entering.borrow_mut().remove(&id);
+        self.leaving.borrow_mut().insert(id);
+        let time = Duration::from_millis(self.shell().get_tab_close_time() as u64);
+        later(time, move |app| {
+            app.leaving.borrow_mut().remove(&id);
+            app.sync_tabs();
+        });
     }
 
     fn load_in_background(&self, id: TabId) {
@@ -322,6 +356,11 @@ impl App {
     /// Remove a tab; its page is gone or is closed now.
     pub(super) fn drop_tab(&self, id: TabId) {
         let Some((index, tab, next)) = self.strip.borrow_mut().remove(id) else { return };
+        let closes_window = next.is_none() && strip::last_tab_closes_window(self.is_app(), self.services.config().general.close_window_with_last_tab);
+        // Before anything below can redraw the strip.
+        if !closes_window && !self.quitting.get() {
+            self.animate_close(id);
+        }
         if let Some(view) = &tab.view {
             self.forget_view(view.id);
             view.close();
@@ -339,7 +378,7 @@ impl App {
         }
         let was_active = self.strip.borrow().active == id;
         match next {
-            None if strip::last_tab_closes_window(self.is_app(), self.services.config().general.close_window_with_last_tab) => self.quit(),
+            None if closes_window => self.quit(),
             None => self.new_tab(),
             Some(next) if was_active => self.select(next),
             Some(_) => {
@@ -376,17 +415,8 @@ impl App {
         };
         let SavedTab { url, title, pinned, muted, group } = closed.tab;
         let group = group.filter(|g| self.strip.borrow().group(*g).is_some());
-        let id = self.add_tab(Tab { title, pinned, muted, group, ..Tab::new(&url) }, true);
-        {
-            let mut strip = self.strip.borrow_mut();
-            if let Some(from) = strip.index(id) {
-                let tab = strip.tabs.remove(from);
-                let at = closed.index.min(strip.tabs.len());
-                strip.tabs.insert(at, tab);
-                strip.tidy();
-            }
-        }
-        self.sync();
+        // Back where it was, before the strip is drawn: only its own row animates.
+        self.add_tab_at(Tab { title, pinned, muted, group, ..Tab::new(&url) }, true, Some(closed.index));
     }
 
     // ---------------- Changing ----------------
@@ -440,7 +470,11 @@ impl App {
         let active = self.strip.borrow().active;
         let right = match id.filter(|id| *id != active) {
             Some(id) => id,
-            None => self.strip.borrow_mut().insert(Tab { opener: Some(active), ..Tab::new(NEW_TAB) }),
+            None => {
+                let new = self.strip.borrow_mut().insert(Tab { opener: Some(active), ..Tab::new(NEW_TAB) });
+                self.animate_open(new);
+                new
+            }
         };
         self.strip.borrow_mut().split = Some((active, right));
         self.select(right);
@@ -455,6 +489,8 @@ impl App {
     pub(super) fn move_tab(&self, id: TabId, delta: i32) {
         self.strip.borrow_mut().move_row(id, delta);
         self.sync();
+        // Only now may the strip drop its drag offsets, or the old order would flash.
+        self.ui.global::<TabDrag>().invoke_finish();
     }
 
     // ---------------- Sleeping ----------------

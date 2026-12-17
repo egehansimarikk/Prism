@@ -162,6 +162,10 @@ impl App {
         shell.on_command(move |name| windows::on_window(id, move |app| app.command(&name)));
         shell.on_tab_command(move |name, tab| windows::on_window(id, move |app| app.tab_command(&name, tab)));
         shell.on_item(move |name, item| windows::on_window(id, move |app| app.item(&name, &item)));
+        shell.on_download_verify(move |download, expected| {
+            windows::on_window(id, move |app| app.services.downloads.verify(download.into(), &expected))
+        });
+        shell.on_media_seek(move |view, seconds| windows::on_window(id, move |app| app.media_seek(view, seconds)));
         shell.on_navigate(move |text| windows::on_window(id, move |app| app.omnibox_entered(&text)));
         shell.on_navigate_pane(move |pane, text| windows::on_window(id, move |app| app.pane_entered(pane, &text)));
         shell.on_pane_command(move |pane, name| windows::on_window(id, move |app| app.pane_command(pane, &name)));

@@ -139,7 +139,7 @@ component Omnibox inherits Rectangle {
                     height: 100%;
                     border-radius: 16px;
                     background: Theme.on-surface.with-alpha(shield-ta.has-hover ? 0.08 : 0);
-                    transform-scale: shield-ta.pressed ? 0.92 : 1;
+                    transform-scale: shield-ta.pressed ? 0.92 : shield-ta.has-hover ? 1.06 : 1;
                     animate background, transform-scale { duration: Motion.fast; easing: ease-out; }
                     Icon { x: 9px; size: 18px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface.with-alpha(0.38); }
                     count := Text {
@@ -187,7 +187,13 @@ component ExtensionIcon inherits Rectangle {
     accessible-role: button;
     accessible-label: extension.name;
     accessible-action-default => { Shell.item("extension", root.extension.id); }
-    SiteIcon { icon: root.extension.icon; has-icon: root.extension.has-icon; initial: root.extension.initial; }
+    SiteIcon {
+        icon: root.extension.icon;
+        has-icon: root.extension.has-icon;
+        initial: root.extension.initial;
+        transform-scale: ta.pressed ? 0.92 : ta.has-hover ? 1.1 : 1;
+        animate transform-scale { duration: Motion.fast; easing: ease-out; }
+    }
     if root.extension.badge != "": Rectangle {
         x: parent.width - self.width;
         y: parent.height - 14px;
@@ -250,7 +256,7 @@ export component Toolbar inherits Rectangle {
                 size: 30px;
                 glyph-size: 16px;
                 ring: profile-ta.has-hover || Shell.popover == Popover.profiles;
-                transform-scale: profile-ta.pressed ? 0.92 : 1;
+                transform-scale: profile-ta.pressed ? 0.92 : profile-ta.has-hover ? 1.08 : 1;
                 animate transform-scale { duration: Motion.fast; easing: ease-out; }
             }
             profile-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("profiles"); } }

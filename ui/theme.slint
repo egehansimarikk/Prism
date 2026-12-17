@@ -76,18 +76,22 @@ export global Theme {
     out property <float> press-opacity: 0.12;
 }
 
-// Motion tokens. Short and front-loaded: at 144Hz a 110ms fade is still 16 frames.
+// Motion tokens: long enough to be read, front-loaded so nothing feels late.
 export global Motion {
     // Hover and press feedback (ease-out).
-    out property <duration> fast: 110ms;
-    // Menus, popovers and panels entering; M3 emphasized decelerate.
-    out property <duration> medium: 180ms;
+    out property <duration> fast: 160ms;
+    // Menus, popovers, panels and the find bar entering; M3 emphasized.
+    out property <duration> medium: 260ms;
     out property <easing> decelerate: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+    // Tabs opening and modals.
+    out property <duration> slow: 320ms;
     // Icon pops and active pills; overshoots a little.
-    out property <duration> spring: 220ms;
-    out property <easing> springy: cubic-bezier(0.34, 1.56, 0.64, 1.0);
-    // Leaving is quicker than arriving.
-    out property <duration> exit: 110ms;
+    out property <duration> spring: 320ms;
+    out property <easing> springy: cubic-bezier(0.34, 1.45, 0.64, 1.0);
+    // Leaving is quicker than arriving. It eases in and out: the decelerate
+    // curve would drop most of the way at once and look like a cut.
+    out property <duration> exit: 180ms;
+    out property <easing> leaving: ease-in-out;
 }
 
 // Keeps an `if` element alive while it animates out. Bind the element's
@@ -96,11 +100,11 @@ export component Presence inherits Rectangle {
     in property <bool> open;
     in property <duration> leave: Motion.exit;
     out property <float> t: open ? 1 : 0;
-    animate t { duration: root.open ? Motion.medium : root.leave; easing: Motion.decelerate; }
+    animate t { duration: root.open ? Motion.medium : root.leave; easing: root.open ? Motion.decelerate : Motion.leaving; }
     // `t` is read first, so it has a start value before `open` changes.
     out property <bool> live: t > 0 || open;
-    out property <float> scale: 0.95 + 0.05 * t;
-    out property <length> lift: (t - 1) * 6px;
+    out property <float> scale: 0.93 + 0.07 * t;
+    out property <length> lift: (t - 1) * 8px;
     x: 0;
     y: 0;
     width: 0;
@@ -198,6 +202,9 @@ export component IconButton inherits Rectangle {
     in property <float> icon-scale: 1;
     out property <bool> hovered: ta.has-hover;
     callback clicked();
+    // Toolbar-sized buttons raise and grow their glyph under the pointer.
+    private property <float> raise: ta.has-hover && enabled && size >= 36px ? 1 : 0;
+    animate raise { duration: Motion.fast; easing: ease-out; }
 
     width: size;
     height: size;
@@ -223,10 +230,11 @@ export component IconButton inherits Rectangle {
         }
 
         Rectangle {
+            y: (parent.height - self.height) / 2 - root.raise * 1px;
             width: root.icon-size;
             height: root.icon-size;
             transform-rotation: root.icon-rotation;
-            transform-scale: root.icon-scale;
+            transform-scale: root.icon-scale * (1 + 0.1 * root.raise);
             Icon {
                 icon: root.icon;
                 size: root.icon-size;
@@ -383,7 +391,7 @@ export component Dialog inherits Rectangle {
     in property <length> dialog-width: 640px;
     in property <length> dialog-height: 560px;
     private property <float> reveal: 0;
-    animate reveal { duration: Motion.medium; easing: Motion.decelerate; }
+    animate reveal { duration: Motion.slow; easing: Motion.decelerate; }
     init => { self.reveal = 1; }
     callback dismiss();
 

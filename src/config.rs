@@ -255,6 +255,10 @@ impl Default for Reader {
 pub struct Downloads {
     pub download_dir: PathBuf,
     pub ask_where_to_save: bool,
+    /// Parallel connections per large file, `1..=16`.
+    pub segments: u32,
+    /// Large files transferred at once; the rest wait, `1..=10`.
+    pub max_active: u32,
 }
 
 impl Default for Downloads {
@@ -262,7 +266,7 @@ impl Default for Downloads {
         let dir = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
             .unwrap_or_else(std::env::temp_dir);
-        Self { download_dir: dir, ask_where_to_save: false }
+        Self { download_dir: dir, ask_where_to_save: false, segments: 8, max_active: 3 }
     }
 }
 
@@ -387,6 +391,8 @@ impl Config {
         self.appearance.vertical_tabs_width = self.appearance.vertical_tabs_width.clamp(160, 480);
         self.reader.font_size = self.reader.font_size.clamp(12, 36);
         self.reader.width = self.reader.width.clamp(40, 120);
+        self.downloads.segments = self.downloads.segments.clamp(1, crate::downloads::segmented::MAX_SEGMENTS);
+        self.downloads.max_active = self.downloads.max_active.clamp(1, 10);
         self
     }
 
@@ -473,6 +479,14 @@ mod tests {
         assert!(c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": "soon" } })).is_none());
         let clamped = c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": 0 } })).unwrap();
         assert_eq!(clamped.tabs.sleep_minutes, 1);
+    }
+
+    #[test]
+    fn download_limits_have_defaults_and_bounds() {
+        let old = Config::from_json(r#"{"downloads":{"ask_where_to_save":true}}"#);
+        assert_eq!((old.downloads.segments, old.downloads.max_active), (8, 3));
+        let wild = Config::default().patched(&serde_json::json!({ "downloads": { "segments": 99, "max_active": 0 } })).unwrap();
+        assert_eq!((wild.downloads.segments, wild.downloads.max_active), (16, 1));
     }
 
     #[test]

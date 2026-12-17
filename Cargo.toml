@@ -1,6 +1,6 @@
 [package]
 name = "prism"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, private, Material You web browser for Linux: a Slint interface over an offscreen-rendered Chromium (CEF), with profiles, a built-in content shield and Chrome extension support"
@@ -77,6 +77,8 @@ futures-util = { version = "0.3.34", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+# The mock HTTP server of the download tests.
+tokio = { version = "1", features = ["net", "io-util"] }
 
 # winit has no drag and drop on Wayland, and KWin only tells the clipboard's data
 # device about drags. See vendor/smithay-clipboard/PRISM.md.

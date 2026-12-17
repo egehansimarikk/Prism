@@ -24,12 +24,13 @@ mod omnibox;
 mod prompts;
 mod scripts;
 mod strip;
+mod tab_rows;
 mod tabs;
 mod window_state;
 mod windows;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -86,10 +87,15 @@ pub struct App {
     ui: AppWindow,
     services: &'static Services,
     strip: RefCell<Strip>,
+    /// Tabs whose rows are still opening or closing on screen.
+    entering: RefCell<HashSet<TabId>>,
+    leaving: RefCell<HashSet<TabId>>,
     rows: Rc<VecModel<TabRow>>,
     panes: Rc<VecModel<Pane>>,
     /// The bookmarks bar's pills.
     bookmarks: Rc<VecModel<LinkRow>>,
+    /// The download popover's rows, changed in place so that typing in one survives progress.
+    download_rows: Rc<VecModel<crate::ui::DownloadRow>>,
     /// The bookmark in the bar's dialog; `None` while adding one.
     editing_bookmark: Cell<Option<i64>>,
     /// Files being dragged over the window from outside.
@@ -207,9 +213,12 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         ui: ui.clone_strong(),
         services,
         strip: RefCell::default(),
+        entering: RefCell::default(),
+        leaving: RefCell::default(),
         rows: Rc::default(),
         panes: Rc::default(),
         bookmarks: Rc::default(),
+        download_rows: Rc::default(),
         editing_bookmark: Cell::new(None),
         file_drag: RefCell::default(),
         frames: Rc::new(VecModel::from(vec![Frame::default(); 3])),
@@ -329,6 +338,7 @@ impl App {
         shell.set_panes(self.panes.clone().into());
         shell.set_frames(self.frames.clone().into());
         shell.set_bookmarks(self.bookmarks.clone().into());
+        shell.set_downloads(self.download_rows.clone().into());
         if let Some(ratio) = services::db().setting(SPLIT_KEY).ok().flatten().and_then(|r| r.parse::<f32>().ok()) {
             shell.set_split_ratio(ratio.clamp(0.2, 0.8));
         }
@@ -769,7 +779,7 @@ impl App {
             let (r, g, b) = strip::GROUP_COLORS[index % strip::GROUP_COLORS.len()];
             slint::Color::from_rgb_u8(r, g, b)
         };
-        let rows = strip
+        let rows: Vec<TabRow> = strip
             .rows(&filter)
             .into_iter()
             .filter_map(|row| match row {
@@ -807,6 +817,7 @@ impl App {
                         sleeping: tab.view.is_none() && id != strip.active,
                         grouped: tab.group.is_some(),
                         group_color: color(tab.group),
+                        fresh: self.entering.borrow().contains(&id),
                         ..Default::default()
                     })
                 }
@@ -831,7 +842,10 @@ impl App {
             })
             .collect();
         drop(strip);
-        update_model(&self.rows, rows);
+        let rows = tab_rows::keep_leaving(&self.rows, rows, &self.leaving.borrow());
+        self.shell().set_pinned_count(rows.iter().filter(|r| r.pinned && !r.closing).count() as i32);
+        self.shell().set_closing_tabs(rows.iter().filter(|r| r.closing).count() as i32);
+        tab_rows::update(&self.rows, rows);
         if !self.is_app() {
             self.services.extensions.set_tabs(infos);
         }
@@ -915,48 +929,90 @@ impl App {
     }
 
     fn refresh_downloads(&self) {
-        let (running, progress) = self.services.downloads.summary();
+        let (running, progress, speed) = self.services.downloads.summary();
         let shell = self.shell();
         shell.set_downloads_active(running as i32);
         shell.set_downloads_progress(progress);
-        if shell.get_popover() == Popover::Downloads {
-            let rows = self.services.downloads.rows(6);
-            shell.set_downloads(model(
-                rows.iter()
-                    .map(|r| crate::ui::DownloadRow {
-                        id: r.id as i32,
-                        name: r.name.as_str().into(),
-                        detail: r.detail().into(),
-                        state: r.state.into(),
-                        progress: r.progress(),
-                    })
-                    .collect(),
-            ));
+        shell.set_downloads_speed(if speed > 0 { format!("{}/s", crate::downloads::bytes(speed)) } else { String::new() }.into());
+        if shell.get_popover() != Popover::Downloads {
+            return;
+        }
+        let shown = &self.download_rows;
+        let rows = self.services.downloads.rows(6);
+        for (at, r) in rows.iter().enumerate() {
+            let row = crate::ui::DownloadRow {
+                id: r.id as i32,
+                name: r.name.as_str().into(),
+                detail: r.detail().into(),
+                state: r.state.into(),
+                progress: r.progress(),
+                threads: r.threads as i32,
+                sha256: r.sha256.as_str().into(),
+                check: r.check.into(),
+            };
+            match shown.row_data(at) {
+                Some(old) if old == row => {}
+                Some(old) if old.id == row.id => shown.set_row_data(at, row),
+                // A newer download pushed the others down.
+                _ => shown.insert(at, row),
+            }
+        }
+        while shown.row_count() > rows.len() {
+            shown.remove(shown.row_count() - 1);
         }
     }
 
     pub fn media_changed(&self) {
-        let time = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
-        let rows = self
-            .services
-            .media
+        let media = &self.services.media;
+        let shown = self.shell().get_media();
+        let rows = media
             .list()
             .into_iter()
-            .map(|(view, state)| crate::ui::MediaRow {
-                view: view as i32,
-                title: state.title.as_str().into(),
-                artist: state.artist.as_str().into(),
-                playing: state.playing,
-                next: state.next,
-                previous: state.previous,
-                position: if state.duration > 0.0 { (state.position / state.duration) as f32 } else { 0.0 },
-                time: if state.duration > 0.0 { format!("{} / {}", time(state.position), time(state.duration)) } else { String::new() }.into(),
+            .map(|(view, state)| {
+                let pictures = media.art(&state.art).pictures;
+                let mut row = crate::ui::MediaRow {
+                    view: view as i32,
+                    title: state.title.as_str().into(),
+                    artist: state.artist.as_str().into(),
+                    playing: state.playing,
+                    next: state.next,
+                    previous: state.previous,
+                    position: state.position as f32,
+                    duration: state.duration as f32,
+                    live: state.live,
+                    art: state.art.as_str().into(),
+                    has_art: pictures.is_some(),
+                    ..Default::default()
+                };
+                // The images of the last report are kept, so that the renderer does not upload
+                // the same pixels on every tick.
+                match shown.iter().find(|old| old.has_art && old.art == row.art) {
+                    Some(old) => (row.thumb, row.backdrop) = (old.thumb, old.backdrop),
+                    None => {
+                        if let Some(pictures) = pictures {
+                            row.thumb = slint::Image::from_rgba8(pictures.thumb.clone());
+                            row.backdrop = slint::Image::from_rgba8(pictures.backdrop.clone());
+                        }
+                    }
+                }
+                row
             })
             .collect::<Vec<_>>();
         if rows.is_empty() && self.shell().get_popover() == Popover::Media {
             self.close_popover();
         }
-        self.shell().set_media(model(rows));
+        // Rows are updated in place: replacing the model would rebuild the cards and end a
+        // drag on the seek bar.
+        let same_players = shown.row_count() == rows.len() && shown.iter().zip(&rows).all(|(a, b)| a.view == b.view);
+        if same_players {
+            for (at, row) in rows.into_iter().enumerate() {
+                if shown.row_data(at).as_ref() != Some(&row) {
+                    shown.set_row_data(at, row);
+                }
+            }
+        } else {
+            self.shell().set_media(model(rows));
+        }
         self.sync_tabs();
     }
 

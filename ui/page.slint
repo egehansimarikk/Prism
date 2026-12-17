@@ -120,7 +120,18 @@ export component PageArea inherits Rectangle {
     if root.split: Rectangle {
         x: root.first;
         width: 8px;
-        Rectangle { width: 4px; height: 40px; border-radius: 2px; background: divider.has-hover || divider.pressed ? Theme.primary : Theme.outline-variant; animate background { duration: Motion.fast; easing: ease-out; } }
+        Rectangle {
+            private property <bool> held: divider.has-hover || divider.pressed;
+            private property <float> appear: 0;
+            animate appear { duration: Motion.medium; easing: Motion.decelerate; }
+            init => { self.appear = 1; }
+            width: self.held ? 6px : 4px;
+            height: self.held ? 64px : 40px;
+            border-radius: self.width / 2;
+            opacity: self.appear;
+            background: self.held ? Theme.primary : Theme.outline-variant;
+            animate width, height, background { duration: Motion.fast; easing: ease-out; }
+        }
         divider := TouchArea {
             mouse-cursor: ew-resize;
             moved => {

@@ -1,15 +1,21 @@
 //! Downloads: where files go, progress, and pause / resume / cancel.
+//!
+//! Large files from servers that serve byte ranges are taken over from Chromium
+//! by the [`segmented`] engine (see `native`); everything else is Chromium's.
+
+mod native;
+pub mod segmented;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use cef::*;
 use serde::Serialize;
 
 use crate::cef_engine::{EngineEvent, emit, text};
 use crate::services;
-use crate::storage::db::DownloadState;
+use crate::storage::db::{DownloadRecord, DownloadState};
 
 struct Active {
     record: i64,
@@ -20,10 +26,10 @@ struct Active {
     paused: bool,
 }
 
-#[derive(Default)]
 pub struct Downloads {
-    /// By CEF's download id.
+    /// Chromium's own transfers, by CEF's download id.
     active: Mutex<HashMap<u32, Active>>,
+    native: native::Native,
 }
 
 /// One row of the download list.
@@ -33,13 +39,21 @@ pub struct Row {
     pub name: String,
     pub url: String,
     pub path: PathBuf,
-    /// `active`, `paused`, `completed`, `failed` or `canceled`.
+    /// `active`, `queued`, `paused`, `completed`, `failed` or `canceled`.
     pub state: &'static str,
     pub received: u64,
     pub total: u64,
     pub speed: u64,
     pub started_at: i64,
     pub exists: bool,
+    /// Segments receiving right now; 0 for Chromium's own transfers.
+    pub threads: u32,
+    /// SHA-256 of the file, once asked for.
+    pub sha256: String,
+    /// `""`, `hashing`, `match`, `mismatch` or `error`.
+    pub check: &'static str,
+    /// Why it failed, if known.
+    pub error: String,
 }
 
 impl Row {
@@ -56,10 +70,12 @@ impl Row {
                 let size = if self.total > 0 { format!("{} of {}", bytes(self.received), bytes(self.total)) } else { bytes(self.received) };
                 format!("{size} · {}/s{}", bytes(self.speed), left.unwrap_or_default())
             }
+            "queued" => format!("Waiting for a free slot · {} of {}", bytes(self.received), bytes(self.total)),
             "paused" => format!("Paused · {} of {}", bytes(self.received), bytes(self.total)),
             "completed" if !self.exists => "Deleted or moved".into(),
             "completed" => bytes(self.total.max(self.received)),
             "canceled" => "Canceled".into(),
+            _ if !self.error.is_empty() => format!("Failed · {}", self.error),
             _ => "Failed".into(),
         }
     }
@@ -98,7 +114,7 @@ pub fn safe_name(name: &str) -> String {
     if out.is_empty() { "download".into() } else { out }
 }
 
-/// `dir/name`, or `dir/name (2).ext` … if that exists.
+/// `dir/name`, or `dir/name (2).ext` … if that exists or is being downloaded.
 pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     let name = safe_name(name);
     let (stem, extension) = match name.rfind('.') {
@@ -110,57 +126,89 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
         None => (name.as_str(), ""),
     };
     (1..).map(|n| dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){extension}") }))
-        .find(|p| !p.exists())
+        .find(|p| !p.exists() && !segmented::part_path(p).exists())
         .unwrap_or_else(|| dir.join(&name))
 }
 
 impl Downloads {
-    /// CEF's UI thread: choose the target and let the transfer start.
-    pub fn begin(&self, item: &DownloadItem, suggested: &str, callback: &BeforeDownloadCallback) {
+    pub fn new(max_active: u32) -> Self {
+        Self { active: Mutex::default(), native: native::Native::new(max_active) }
+    }
+
+    /// What a page sent a download's request with (CEF's IO thread).
+    pub fn saw_request(&self, url: &str, referer: String) {
+        self.native.saw_request(url, referer);
+    }
+
+    /// A download that is not a plain `GET` cannot be asked for a second time.
+    pub fn saw_method(&self, url: &str, method: &str) {
+        self.native.saw_method(url, method);
+    }
+
+    /// The setting for how many files transfer at once changed.
+    pub fn set_max_active(&self, limit: u32) {
+        self.native.engine.set_max_active(limit);
+    }
+
+    /// CEF's UI thread: choose who transfers the file, and where to.
+    pub fn begin(&'static self, item: &DownloadItem, suggested: &str, page: &str, callback: &BeforeDownloadCallback) {
+        let offer = native::Offer {
+            id: item.id(),
+            url: text(item.url()),
+            original_url: text(item.original_url()),
+            total: item.total_bytes().max(0) as u64,
+            name: suggested.to_string(),
+        };
+        if self.native.wants(&offer) {
+            self.hand_off(offer, page, callback.clone());
+        } else {
+            self.chromium(offer, callback.clone(), None);
+        }
+    }
+
+    /// Let Chromium transfer the file, asking where to first if the user wants that.
+    fn chromium(&'static self, offer: native::Offer, callback: BeforeDownloadCallback, chosen: Option<PathBuf>) {
         let config = services::get().config();
-        let (id, url, total) = (item.id(), text(item.url()), item.total_bytes().max(0) as u64);
-        let target = free_path(&config.downloads.download_dir, suggested);
-        let callback = callback.clone();
+        let ask = chosen.is_none() && config.downloads.ask_where_to_save;
+        let target = chosen.unwrap_or_else(|| free_path(&config.downloads.download_dir, &offer.name));
         let start = move |target: PathBuf| {
             if let Some(dir) = target.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            match services::db().insert_download(&name, &url, &target, total) {
+            let name = file_name(&target);
+            match services::db().insert_download(&name, &offer.url, &target, offer.total) {
                 Ok(record) => {
-                    let entry = Active { record, callback: None, received: 0, total, speed: 0, paused: false };
-                    services::get().downloads.lock().insert(id, entry);
+                    let entry = Active { record, callback: None, received: 0, total: offer.total, speed: 0, paused: false };
+                    self.lock().insert(offer.id, entry);
                 }
                 Err(err) => eprintln!("prism: a download is missing from the list: {err:#}"),
             }
+            self.native.kept(offer.id);
             callback.cont(Some(&target.to_string_lossy().as_ref().into()), 0);
             emit(EngineEvent::DownloadsChanged);
         };
-        if !config.downloads.ask_where_to_save {
+        if !ask {
             start(target);
             return;
         }
         services::get().runtime.spawn(async move {
-            let mut dialog = rfd::AsyncFileDialog::new().set_title("Save file");
-            if let Some(dir) = target.parent() {
-                dialog = dialog.set_directory(dir);
-            }
-            if let Some(name) = target.file_name() {
-                dialog = dialog.set_file_name(name.to_string_lossy());
-            }
             // Dropping the callback without an answer cancels the download.
-            if let Some(file) = dialog.save_file().await {
-                start(file.path().to_path_buf());
+            if let Some(file) = ask_where(&target).await {
+                start(file);
             }
         });
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Active>> {
-        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Active>> {
+        lock(&self.active)
     }
 
     pub fn updated(&self, item: &DownloadItem, callback: &DownloadItemCallback) {
         let id = item.id();
+        let tracked = self.lock().contains_key(&id);
+        if !tracked && self.native.intercepted(id, callback, item.is_in_progress() == 1) {
+            return;
+        }
         let mut active = self.lock();
         let Some(entry) = active.get_mut(&id) else { return };
         entry.received = item.received_bytes().max(0) as u64;
@@ -192,54 +240,109 @@ impl Downloads {
     }
 
     pub fn pause(&self, record: i64) {
-        self.with(record, |c| c.pause());
+        if !self.native.pause(record) {
+            self.with(record, |c| c.pause());
+        }
     }
 
-    pub fn resume(&self, record: i64) {
-        self.with(record, |c| c.resume());
+    pub fn resume(&'static self, record: i64) {
+        if !self.resume_native(record) {
+            self.with(record, |c| c.resume());
+        }
     }
 
     pub fn cancel(&self, record: i64) {
-        self.with(record, |c| c.cancel());
+        if !self.cancel_native(record) {
+            self.with(record, |c| c.cancel());
+        }
+    }
+
+    /// Continue a failed download from its partial file. `false`: there is none,
+    /// so it has to be downloaded again.
+    pub fn retry(&'static self, record: i64) -> bool {
+        self.resume_native(record)
+    }
+
+    /// The address a download came from.
+    pub fn url(&self, record: i64) -> Option<String> {
+        services::db().download(record).ok().flatten().map(|r| r.url)
     }
 
     /// Newest first, live numbers included.
     pub fn rows(&self, limit: usize) -> Vec<Row> {
         let records = services::db().list_downloads(limit).unwrap_or_default();
-        let active = self.lock();
-        records
-            .into_iter()
-            .map(|r| {
-                let live = active.values().find(|a| a.record == r.id);
-                let state = match (live, r.state) {
-                    (Some(a), _) if a.paused => "paused",
-                    (Some(_), _) => "active",
-                    (None, DownloadState::Completed) => "completed",
-                    (None, DownloadState::Canceled) => "canceled",
-                    (None, _) => "failed",
-                };
-                Row {
-                    id: r.id,
-                    name: r.filename,
-                    url: r.url,
-                    exists: r.save_path.exists(),
-                    path: r.save_path,
-                    state,
-                    received: live.map_or(r.received_bytes, |a| a.received),
-                    total: live.map_or(r.total_bytes, |a| a.total),
-                    speed: live.map_or(0, |a| a.speed),
-                    started_at: r.started_at,
-                }
-            })
-            .collect()
+        records.into_iter().map(|r| self.row(r)).collect()
     }
 
-    /// `(running, overall progress)` for the toolbar button.
-    pub fn summary(&self) -> (usize, f32) {
-        let active = self.lock();
-        let (received, total) = active.values().fold((0, 0), |(r, t), a| (r + a.received, t + a.total));
-        (active.len(), if total == 0 { -1.0 } else { received as f32 / total as f32 })
+    pub fn find(&self, record: i64) -> Option<Row> {
+        // Not while the database is held: a job that finishes takes the two locks the other way round.
+        let found = services::db().download(record);
+        found.ok().flatten().map(|r| self.row(r))
     }
+
+    fn row(&self, r: DownloadRecord) -> Row {
+        let mut row = Row {
+            id: r.id,
+            exists: r.save_path.exists(),
+            name: r.filename,
+            url: r.url,
+            path: r.save_path,
+            state: match r.state {
+                DownloadState::Completed => "completed",
+                DownloadState::Canceled => "canceled",
+                _ => "failed",
+            },
+            received: r.received_bytes,
+            total: r.total_bytes,
+            speed: 0,
+            started_at: r.started_at,
+            threads: 0,
+            sha256: String::new(),
+            check: "",
+            error: String::new(),
+        };
+        let chromium = self.lock().values().find(|a| a.record == r.id).map(|a| (a.paused, a.received, a.total, a.speed));
+        if let Some((paused, received, total, speed)) = chromium {
+            row.state = if paused { "paused" } else { "active" };
+            (row.received, row.total, row.speed) = (received, total, speed);
+        } else {
+            self.native.fill(&mut row, r.state);
+        }
+        row
+    }
+
+    /// `(running, overall progress, bytes per second)` for the toolbar and the popover.
+    pub fn summary(&self) -> (usize, f32, u64) {
+        let mut sum = self.native.summary();
+        for a in self.lock().values() {
+            sum.0 += 1;
+            sum.1 += a.received;
+            sum.2 += a.total;
+            sum.3 += if a.paused { 0 } else { a.speed };
+        }
+        let (running, received, total, speed) = sum;
+        (running, if total == 0 { -1.0 } else { received as f32 / total as f32 }, speed)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The "Save file" dialog. `None`: the user gave up.
+async fn ask_where(suggested: &Path) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Save file");
+    if let Some(dir) = suggested.parent() {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(name) = suggested.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    dialog.save_file().await.map(|file| file.path().to_path_buf())
 }
 
 #[cfg(test)]
@@ -266,6 +369,7 @@ mod tests {
         let mut row = Row {
             id: 1, name: "a".into(), url: String::new(), path: PathBuf::new(), state: "active",
             received: 1_500_000, total: 3_000_000, speed: 500_000, started_at: 0, exists: true,
+            threads: 0, sha256: String::new(), check: "", error: String::new(),
         };
         assert_eq!(row.detail(), "1.5 MB of 3.0 MB · 500.0 kB/s · 3 s left");
         assert_eq!(row.progress(), 0.5);

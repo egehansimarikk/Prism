@@ -232,15 +232,38 @@
   let last = "";
   // Actually producing sound or picture: not paused, not finished, and with data to play.
   const isPlaying = (el) => !el.paused && !el.ended && el.readyState >= 2;
+  // A picture's address as http(s), or "" (`blob:` and `data:` cannot be fetched by Prism).
+  const address = (src) => {
+    if (!src) return "";
+    try {
+      const url = new URL(src, location.href);
+      return /^https?:$/.test(url.protocol) ? url.href : "";
+    } catch (_) {
+      return "";
+    }
+  };
+  // The player's own artwork, the largest of a type Prism can decode; the page's picture otherwise.
+  const artworkOf = (el, meta) => {
+    const side = (a) => Math.max(0, ...String(a.sizes || "").split(/\s+/).map((s) => parseInt(s, 10) || 0));
+    const listed = Array.from(meta?.artwork ?? [])
+      .map((a) => ({ url: address(a.src), side: side(a), odd: /avif|svg|gif/.test(a.type) }))
+      .filter((a) => a.url)
+      // Without sizes, the last entry is the largest by convention.
+      .reverse()
+      .sort((a, b) => a.odd - b.odd || b.side - a.side);
+    // YouTube keeps the first page's `og:image` while moving between videos.
+    const og = /(^|\.)youtube\.com$/.test(location.hostname) ? ""
+      : document.querySelector('meta[property="og:image"]')?.content;
+    return listed[0]?.url || address(el.poster) || address(og);
+  };
   const report = () => {
     if (!media) return;
     const meta = navigator.mediaSession?.metadata;
-    const art = meta?.artwork?.length ? meta.artwork[meta.artwork.length - 1].src
-      : media.poster || document.querySelector('meta[property="og:image"]')?.content || "";
+    const cover = artworkOf(media, meta);
     const state = {
       playing: isPlaying(media), title: meta?.title || document.title, artist: meta?.artist || location.hostname,
-      album: meta?.album || "", art: /^https?:/.test(art) ? art : "", position: media.currentTime || 0,
-      duration: Number.isFinite(media.duration) ? media.duration : 0, next: can.nexttrack, previous: can.previoustrack,
+      album: meta?.album || "", art: cover, page: location.href, position: media.currentTime || 0,
+      duration: Number.isFinite(media.duration) ? media.duration : 0, live: media.duration === Infinity, next: can.nexttrack, previous: can.previoustrack,
       audible: !media.paused && !media.muted && media.volume > 0, gone: !media.isConnected && media.paused,
       volume: media.muted ? 0 : media.volume,
     };
@@ -264,13 +287,13 @@
       if (isPlaying(el) && worthShowing(el)) { media = el; return; }
     }
   };
-  setInterval(() => { scan(); if (media && !media.paused) report(); }, 1000);
+  // `mediaSession.metadata` changes without an event, often well after a page has moved to
+  // another track, paused or not. Only what differs from the last report is sent.
+  setInterval(() => { scan(); if (media) report(); }, 1000);
   // A document that goes away (not into the back/forward cache) must not leave a ghost player behind.
   addEventListener("pagehide", (event) => {
     if (media && !event.persisted) send("media", { state: { playing: false, title: "", artist: "", album: "", art: "", position: 0, duration: 0, next: false, previous: false, audible: false, gone: true, volume: 1 } });
   });
-  // The title and artwork of a track often arrive after its first events.
-  setInterval(() => { if (media) report(); }, 5000);
   document.addEventListener("__MEDIA_EVENT__-has", (event) => {
     const [, action, has] = /^(\w+)([+-])$/.exec(String(event.detail)) || [];
     if (action in can) { can[action] = has === "+"; report(); }
