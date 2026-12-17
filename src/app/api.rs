@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
 use crate::adblock::LISTS;
-use crate::cef_engine::pages::Response;
+use crate::cef_engine::{pages::Response, widevine};
 use crate::config::{self, SEARCH_ENGINES};
 use crate::extensions::catalog::CATALOG;
 use crate::extensions::userscripts::meta::Kind;
@@ -423,7 +423,18 @@ fn settings() -> Result<Value> {
         "version": updater::CURRENT_VERSION,
         "chromium": format!("{}.{}.{}", cef::sys::CHROME_VERSION_MAJOR, cef::sys::CHROME_VERSION_MINOR, cef::sys::CHROME_VERSION_BUILD),
         "data": services.dir,
+        "widevine": widevine_status(&config.engine.widevine_path),
     }))
+}
+
+/// `active` is what Chromium was given at this start, `found` what the next one would get.
+fn widevine_status(custom: &str) -> Value {
+    let user_data = services::get().dir.join("chromium");
+    json!({
+        "active": widevine::registered(),
+        "found": widevine::find(custom, &user_data),
+        "badPath": !custom.is_empty() && widevine::find(custom, &user_data).is_none_or(|cdm| !cdm.path.starts_with(custom)),
+    })
 }
 
 fn installed_apps() -> Vec<crate::webapps::WebApp> {

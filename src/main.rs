@@ -112,6 +112,7 @@ fn run(cli: Cli) -> Result<()> {
         hardware: config.engine.hardware_acceleration && !cli.disable_gpu,
         sandbox,
         user_agent: config.engine.custom_user_agent.clone(),
+        widevine: config.engine.widevine_path.clone(),
     };
     let chromium = services.dir.join("chromium");
     match cef_engine::start(&launch, &chromium)? {

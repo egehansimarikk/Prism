@@ -275,11 +275,13 @@ impl Default for Downloads {
 pub struct EngineConfig {
     pub hardware_acceleration: bool,
     pub custom_user_agent: Option<String>,
+    /// A `WidevineCdm` folder to use instead of the ones Prism finds itself.
+    pub widevine_path: String,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        Self { hardware_acceleration: true, custom_user_agent: None }
+        Self { hardware_acceleration: true, custom_user_agent: None, widevine_path: String::new() }
     }
 }
 
@@ -387,6 +389,7 @@ impl Config {
             appearance.newtab_theme = NewTabTheme::Default;
         }
         self.engine.custom_user_agent = self.engine.custom_user_agent.filter(|ua| !ua.trim().is_empty());
+        self.engine.widevine_path = self.engine.widevine_path.trim().to_string();
         self.tabs.sleep_minutes = self.tabs.sleep_minutes.clamp(1, 24 * 60);
         self.appearance.vertical_tabs_width = self.appearance.vertical_tabs_width.clamp(160, 480);
         self.reader.font_size = self.reader.font_size.clamp(12, 36);

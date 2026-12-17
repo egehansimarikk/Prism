@@ -19,6 +19,7 @@ pub mod pages;
 pub mod pipe;
 pub mod surface;
 pub mod view;
+pub mod widevine;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +57,8 @@ pub struct Launch {
     pub hardware: bool,
     pub sandbox: bool,
     pub user_agent: Option<String>,
+    /// The user's `WidevineCdm` folder; empty to search for one.
+    pub widevine: String,
 }
 
 #[derive(Debug)]
@@ -193,6 +196,7 @@ pub fn reserve_pipe() -> Result<()> {
 pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
     std::fs::create_dir_all(cache_root)?;
     pipe::open()?;
+    widevine::register(&launch.widevine, cache_root);
     let args = args::Args::new();
     let root = cache_root.to_string_lossy();
     let settings = Settings {

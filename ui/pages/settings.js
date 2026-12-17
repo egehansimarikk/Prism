@@ -54,7 +54,26 @@ function general() {
   h("h2", {}, "Performance"), card(
     flag("tabs", "sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
     data.config.tabs.sleep_enabled && row("Sleep after", "Minutes without use. Pinned tabs and tabs that play sound stay awake.", number(data.config.tabs.sleep_minutes, 1, 1440, "Minutes", (n) => change({ tabs: { sleep_minutes: n } }))),
-    flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote))];
+    flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote)),
+  h("h2", {}, "Protected content"), widevine()];
+}
+
+/** Whether DRM-protected video and music can play, and with which module. */
+function widevine() {
+  const { active, found, badPath } = data.widevine;
+  const changed = found?.path !== active?.path || found?.version !== active?.version;
+  // Ask Chromium itself: a local CEF build can have the codecs the stock one lacks.
+  const h264 = document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E"') !== "";
+  const status = active ? `Version ${active.version} in ${active.path}.` : found ? "Found, not loaded yet."
+    : "Not found. Prism downloads it a few minutes after starting; restart afterwards.";
+  const path = h("input", { type: "text", value: data.config.engine.widevine_path, placeholder: "Found automatically", "aria-label": "Widevine folder",
+    onchange: (e) => attempt(() => change({ engine: { widevine_path: e.target.value } }, "general")) });
+  // Name the folder only when the next start would load from another one.
+  const next = changed && found && `version ${found.version}${found.path === active?.path ? "" : ` in ${found.path}`}`;
+  return card(
+    row("Widevine", next ? `${status} Restart Prism to use ${next}.` : status),
+    row("Widevine folder", badPath ? "There is no Widevine module in this folder." : "Only needed for a copy Prism does not find. " + reloadNote, path),
+    row("Limits", (h264 ? "" : "This build has no H.264 or AAC, so media that needs them cannot play. ") + "Some services refuse browsers they have not certified."));
 }
 
 function appearance() {
