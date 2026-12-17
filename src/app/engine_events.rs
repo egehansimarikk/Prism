@@ -86,6 +86,11 @@ impl App {
                 self.sync_tabs();
                 self.sync_page();
             }
+            EngineEvent::History { view, back, forward } => {
+                self.tab_of(view, |t| (t.back, t.forward) = (back, forward));
+                self.sync_tabs();
+                self.sync_page();
+            }
             EngineEvent::Progress { view, progress } => {
                 self.tab_of(view, |t| t.progress = progress as f32);
                 if self.active_view().is_some_and(|v| v.id == view) {

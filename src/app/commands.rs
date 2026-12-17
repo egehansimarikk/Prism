@@ -61,7 +61,11 @@ impl App {
             "mute-tab" => self.tab_command("mute", self.active_id()),
             "quit" => self.quit(),
 
-            "back" => with_browser(|b| b.go_back()),
+            "back" => {
+                if let Some(view) = self.active_view() {
+                    view.go_back();
+                }
+            }
             "forward" => with_browser(|b| b.go_forward()),
             "reload" => match self.active_view() {
                 Some(_) => with_browser(|b| b.reload()),

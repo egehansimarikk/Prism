@@ -11,6 +11,7 @@
 
 pub mod cdp;
 pub mod client;
+pub mod history;
 pub mod input;
 pub mod pages;
 pub mod pipe;

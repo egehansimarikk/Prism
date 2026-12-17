@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::client::{EngineEvent, PrismClient};
 use super::surface::Surface;
-use super::{FRAME_RATE, cdp, emit, hardware_usable, on_ui};
+use super::{FRAME_RATE, cdp, emit, hardware_usable, history, on_ui};
 
 pub type ViewId = u32;
 
@@ -58,6 +58,8 @@ pub struct Inner {
     height: AtomicI32,
     scale: AtomicU32,
     start_url: Mutex<Option<String>>,
+    /// The blank entry below the first address is still in the back stack.
+    placeholder: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -105,6 +107,7 @@ impl View {
             height: AtomicI32::new(geometry.height.max(1)),
             scale: AtomicU32::new(geometry.scale.to_bits()),
             start_url: Mutex::new(start_url),
+            placeholder: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         }))
     }
@@ -118,7 +121,7 @@ impl View {
             let ok = browser_host_create_browser(
                 Some(&created.window_info()),
                 Some(&mut PrismClient::new(created.clone())),
-                Some(&"about:blank".into()),
+                Some(&history::BLANK.into()),
                 Some(&browser_settings()),
                 None,
                 None,
@@ -182,6 +185,7 @@ impl View {
         let view = self.clone();
         cdp::attach(self, move || {
             if let Some(url) = url {
+                view.placeholder.store(url != history::BLANK, Ordering::Relaxed);
                 view.navigate(&url);
             }
         });
@@ -244,6 +248,33 @@ impl View {
         }
         let (view, url) = (self.clone(), url.to_string());
         on_ui(move || view.navigate(&url));
+    }
+
+    /// A document committed: if it is the first one asked for, forget the
+    /// placeholder below it.
+    pub(super) fn drop_placeholder(&self, url: &str) {
+        if url == history::BLANK || !self.placeholder.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let view = self.clone();
+        cdp::call(self, None, "Page.resetNavigationHistory", json!({}), move |_| {
+            // Pruning changes no loading state, so nothing else reports it.
+            if let Some(browser) = view.browser() {
+                emit(EngineEvent::History {
+                    view: view.id,
+                    back: history::can_go_back(&browser),
+                    forward: browser.can_go_forward() == 1,
+                });
+            }
+        });
+    }
+
+    pub fn go_back(&self) {
+        self.with_host(|browser, _| {
+            if history::can_go_back(browser) {
+                browser.go_back();
+            }
+        });
     }
 
     pub fn current_url(&self) -> String {

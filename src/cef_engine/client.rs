@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 
 use cef::*;
 
+use super::history;
 use super::view::{View, ViewId, browser_settings, lock};
 use super::{emit, hardware_failed, opt_text, text};
 use crate::services;
@@ -54,6 +55,8 @@ pub enum EngineEvent {
     Address { view: ViewId, url: String },
     Title { view: ViewId, title: String },
     Loading { view: ViewId, loading: bool, back: bool, forward: bool },
+    /// The back stack changed without a load.
+    History { view: ViewId, back: bool, forward: bool },
     Progress { view: ViewId, progress: f64 },
     Loaded { view: ViewId, url: String, status: i32 },
     /// The icon URLs the page advertises.
@@ -92,6 +95,7 @@ impl EngineEvent {
             | Self::Address { view, .. }
             | Self::Title { view, .. }
             | Self::Loading { view, .. }
+            | Self::History { view, .. }
             | Self::Progress { view, .. }
             | Self::Loaded { view, .. }
             | Self::FaviconUrls { view, .. }
@@ -382,9 +386,10 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
-        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: i32, can_go_back: i32, can_go_forward: i32) {
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: i32, can_go_back: i32, can_go_forward: i32) {
+            let back = can_go_back == 1 && browser.is_some_and(|b| history::can_go_back(b));
             emit(EngineEvent::Loading {
-                view: self.view.id, loading: is_loading == 1, back: can_go_back == 1, forward: can_go_forward == 1,
+                view: self.view.id, loading: is_loading == 1, back, forward: can_go_forward == 1,
             });
         }
 
@@ -393,6 +398,7 @@ wrap_load_handler! {
             let url = text(frame.url());
             if frame.is_main() == 1 {
                 *lock(&self.view.upgraded_from) = None;
+                self.view.drop_placeholder(&url);
             }
             // Anti-annoyance scriptlets must run in the page's own world, as early as possible.
             let page = self.view.current_url();
@@ -404,7 +410,10 @@ wrap_load_handler! {
 
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: i32) {
             let Some(frame) = frame.filter(|f| f.is_main() == 1) else { return };
-            emit(EngineEvent::Loaded { view: self.view.id, url: text(frame.url()), status: http_status_code });
+            let url = text(frame.url());
+            // Error pages finish without having started.
+            self.view.drop_placeholder(&url);
+            emit(EngineEvent::Loaded { view: self.view.id, url, status: http_status_code });
         }
 
         fn on_load_error(
