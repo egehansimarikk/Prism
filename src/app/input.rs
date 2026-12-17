@@ -170,6 +170,10 @@ impl App {
         shell.on_move_tab(move |tab, delta| windows::on_window(id, move |app| app.move_tab(tab, delta)));
         shell.on_filter_tabs(move |_| windows::on_window(id, App::sync_tabs));
         shell.on_set_permission(move |key, value| windows::on_window(id, move |app| app.set_permission(&key, value)));
+        shell.on_bookmark_answer(move |save| windows::on_window(id, move |app| app.bookmark_answered(save)));
+        shell.on_move_bookmark(move |bookmark, slot| {
+            windows::on_window(id, move |app| app.drop_bookmark(i64::from(bookmark), slot.max(0) as usize));
+        });
         shell.on_prompt_answer(move |yes| windows::on_window(id, move |app| app.prompt_answered(yes)));
         shell.on_install_answer(move |yes| windows::on_window(id, move |app| app.install_answer(yes)));
         shell.on_hid_answer(move |yes| windows::on_window(id, move |app| app.hid_answer(yes)));
@@ -196,6 +200,7 @@ impl App {
     }
 
     fn window_event(&self, event: &WindowEvent) -> EventResult {
+        self.file_drag_event(event);
         match event {
             WindowEvent::ModifiersChanged(modifiers) => self.input.borrow_mut().modifiers = modifiers.state(),
             WindowEvent::Focused(focused) => {
@@ -214,11 +219,6 @@ impl App {
             WindowEvent::MouseWheel { delta, .. } => self.input.borrow_mut().notched = matches!(delta, MouseScrollDelta::LineDelta(..)),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => return self.key(event),
             WindowEvent::Ime(event) if self.page_has_keyboard() => return self.compose(event),
-            WindowEvent::DroppedFile(path) => {
-                if let Ok(url) = url::Url::from_file_path(path) {
-                    on_ui_thread(move |app| app.open_tab(url.as_str(), true));
-                }
-            }
             _ => {}
         }
         EventResult::Propagate
@@ -378,7 +378,7 @@ impl App {
     }
 
     /// A press on a page: it gets the keyboard, and popovers that only float over it close.
-    fn page_pressed(&self, surface: usize) {
+    pub(super) fn page_pressed(&self, surface: usize) {
         self.shell().set_tooltip("".into());
         if surface < 2 {
             if [Popover::Suggestions, Popover::Logins].contains(&self.shell().get_popover()) {

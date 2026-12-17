@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model};
 
-use super::strip::{SavedTab, Tab, TabId};
+use super::strip::{self, SavedTab, Tab, TabId};
 use super::{App, Closed, NEW_TAB, address, in_browser, later, on_ui_thread};
 use crate::cef_engine::view::{Geometry, ViewKind};
 use crate::cef_engine::{View, ViewId};
@@ -339,7 +339,7 @@ impl App {
         }
         let was_active = self.strip.borrow().active == id;
         match next {
-            None if tab.url.starts_with("prism://newtab") => self.quit(),
+            None if strip::last_tab_closes_window(self.is_app(), self.services.config().general.close_window_with_last_tab) => self.quit(),
             None => self.new_tab(),
             Some(next) if was_active => self.select(next),
             Some(_) => {

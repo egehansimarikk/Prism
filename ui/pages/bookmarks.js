@@ -34,4 +34,6 @@ async function draw() {
 
 show(h("main", {}, h("div", { class: "top" }, h("h1", {}, "Bookmarks"), search, button("Add…", () => edit(null)),
   button("Import…", () => { location.href = "prism://settings/#import"; })), list));
+// Changed from the bookmarks bar or the star button.
+addEventListener("prism-bookmarks", () => attempt(draw));
 await attempt(draw);

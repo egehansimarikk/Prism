@@ -20,6 +20,7 @@ pub enum Target {
     Tab(TabId),
     Page(ViewId, Box<MenuContext>),
     Bookmark(i64),
+    BookmarksBar,
     Extension(String),
 }
 
@@ -247,10 +248,26 @@ impl App {
         let mut m = Rows(Vec::new());
         m.add("open", "Open in new tab", i.get_add(), "");
         m.add("copy", "Copy address", i.get_copy(), "");
-        m.add("edit", "Edit in bookmarks", i.get_edit(), "");
-        m.add("remove", "Remove", i.get_delete(), "");
+        m.add("edit", "Edit…", i.get_edit(), "");
+        let bar = crate::services::db().bookmarks_in_folder(crate::storage::db::BOOKMARKS_BAR).unwrap_or_default();
+        let at = bar.iter().position(|b| b.id == id);
+        m.line();
+        m.add_if(at.is_some_and(|n| n > 0), "move-left", "Move left", i.get_back(), "");
+        m.add_if(at.is_some_and(|n| n + 1 < bar.len()), "move-right", "Move right", i.get_forward(), "");
+        m.line();
+        m.add("remove", "Delete", i.get_delete(), "");
         self.anchor_at_pointer();
         self.open_context(Target::Bookmark(id), m);
+    }
+
+    /// Right-click on the empty part of the bookmarks bar.
+    pub(super) fn open_bookmarks_bar_menu(&self) {
+        let i = self.ui.global::<Icons>();
+        let mut m = Rows(Vec::new());
+        m.add("add-bookmark", "Add bookmark…", i.get_add(), "");
+        m.add("hide-bar", "Hide bookmarks bar", i.get_close(), "Ctrl+Shift+B");
+        self.anchor_at_pointer();
+        self.open_context(Target::BookmarksBar, m);
     }
 
     pub(super) fn open_extension_menu(&self, id: &str) {
@@ -279,6 +296,11 @@ impl App {
                 self.ui.invoke_focus_page();
             }
             Target::Bookmark(id) => self.run_bookmark_menu(id, command),
+            Target::BookmarksBar => match command {
+                "add-bookmark" => self.edit_bookmark(None),
+                "hide-bar" => self.command("toggle-bookmarks-bar"),
+                _ => {}
+            },
             Target::Extension(id) => match command {
                 "options" => {
                     if let Some(url) = self.services.extensions.get(&id).and_then(|e| e.info.options.as_ref().map(|p| e.url(p))) {

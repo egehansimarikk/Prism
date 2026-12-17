@@ -7,12 +7,13 @@
 mod address;
 pub mod api;
 mod apps;
-mod bookmarks;
+pub mod bookmarks;
 mod capture;
 mod commands;
 mod engine_events;
 mod extensions;
 mod favicon;
+pub mod file_drag;
 mod hid;
 mod input;
 pub mod internal;
@@ -43,7 +44,7 @@ use crate::extensions::manager::TabInfo;
 use crate::services::{self, Services};
 use crate::system::tab_icons;
 use crate::storage::db::Database;
-use crate::ui::{AppWindow, Frame, Pane, Popover, Shell, TabRow, Theme};
+use crate::ui::{AppWindow, Frame, LinkRow, Pane, Popover, Shell, TabRow, Theme};
 use crate::webapps::WebApp;
 
 pub use engine_events::on_engine_event;
@@ -87,6 +88,12 @@ pub struct App {
     strip: RefCell<Strip>,
     rows: Rc<VecModel<TabRow>>,
     panes: Rc<VecModel<Pane>>,
+    /// The bookmarks bar's pills.
+    bookmarks: Rc<VecModel<LinkRow>>,
+    /// The bookmark in the bar's dialog; `None` while adding one.
+    editing_bookmark: Cell<Option<i64>>,
+    /// Files being dragged over the window from outside.
+    file_drag: RefCell<file_drag::State>,
     /// Frames of the two panes and of the extension pop-up.
     frames: Rc<VecModel<Frame>>,
     /// Logical sizes of the same three surfaces.
@@ -202,6 +209,9 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         strip: RefCell::default(),
         rows: Rc::default(),
         panes: Rc::default(),
+        bookmarks: Rc::default(),
+        editing_bookmark: Cell::new(None),
+        file_drag: RefCell::default(),
         frames: Rc::new(VecModel::from(vec![Frame::default(); 3])),
         sizes: Cell::new([(1280.0, 700.0); 3]),
         shown: RefCell::default(),
@@ -305,7 +315,10 @@ impl App {
     /// A dialog that takes the keyboard is open.
     fn modal(&self) -> bool {
         let shell = self.shell();
-        shell.get_prompt().visible || shell.get_hid_picker().visible || shell.get_install().visible
+        shell.get_prompt().visible
+            || shell.get_hid_picker().visible
+            || shell.get_install().visible
+            || shell.get_bookmark_edit().visible
     }
 
     /// The new window's contents.
@@ -315,6 +328,7 @@ impl App {
         shell.set_tabs(self.rows.clone().into());
         shell.set_panes(self.panes.clone().into());
         shell.set_frames(self.frames.clone().into());
+        shell.set_bookmarks(self.bookmarks.clone().into());
         if let Some(ratio) = services::db().setting(SPLIT_KEY).ok().flatten().and_then(|r| r.parse::<f32>().ok()) {
             shell.set_split_ratio(ratio.clamp(0.2, 0.8));
         }
@@ -586,13 +600,9 @@ impl App {
         let config = self.services.config();
         let saved = services::db().setting(SESSION_KEY).ok().flatten();
         let session = saved.and_then(|s| serde_json::from_str::<strip::Session>(&s).ok()).unwrap_or_default();
-        let session = match config.general.startup_mode {
-            StartupMode::Restore => session,
-            // Pinned tabs are there in every mode.
-            _ => strip::Session { tabs: session.tabs.into_iter().filter(|t| t.pinned).collect(), ..Default::default() },
-        };
-        let active = self.strip.borrow_mut().restore(session);
-        let mut active = active.filter(|_| config.general.startup_mode == StartupMode::Restore);
+        let restore = config.general.restore_session_on_startup;
+        let active = self.strip.borrow_mut().restore(session.at_startup(restore));
+        let mut active = active.filter(|_| restore);
         if active.is_none() && self.waiting_urls.borrow().is_empty() {
             let home = match config.general.startup_mode {
                 StartupMode::Custom if !config.general.homepage_url.is_empty() => self.home_url(),

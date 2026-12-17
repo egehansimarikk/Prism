@@ -39,7 +39,9 @@ function general() {
   return [card(
     row("Search engine", engine < 0 ? g.search_engine_name : null, choose("Search engine", [...data.engines.map((e, i) => [i, e.name]), [custom, "Other…"]], engine < 0 ? custom : engine, (i) =>
       (Number(i) === custom ? askEngine() : change({ general: { search_engine_name: data.engines[i].name, search_engine_url: data.engines[i].url } }, "general")))),
-    row("When Prism starts", null, choose("When Prism starts", [["restore", "Open the tabs from last time"], ["new_tab", "Open the New Tab page"], ["custom", "Open the home page"]], g.startup_mode, (v) => change({ general: { startup_mode: v } }))),
+    flag("general", "close_window_with_last_tab", "Close window when closing the last tab", "When off, closing the last tab opens a New Tab page instead."),
+    flag("general", "restore_session_on_startup", "Restore previous session on startup", "Reopen tabs and windows from your last session when Prism starts.", "general"),
+    !g.restore_session_on_startup && row("When Prism starts", null, choose("When Prism starts", [["new_tab", "Open the New Tab page"], ["custom", "Open the home page"]], g.startup_mode === "custom" ? "custom" : "new_tab", (v) => change({ general: { startup_mode: v } }, "general"))),
     row("Home page", "Empty means the New Tab page.", home),
     flag("general", "show_home_button", "Home button", "Show it in the toolbar."),
     flag("general", "show_bookmarks_bar", "Bookmarks bar", "Ctrl+Shift+B shows and hides it."),

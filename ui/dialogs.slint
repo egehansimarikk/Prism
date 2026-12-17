@@ -1,4 +1,4 @@
-// The WebHID device chooser and the "install as app" confirmation.
+// The WebHID device chooser, the "install as app" confirmation and the bookmark editor.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog, Motion } from "theme.slint";
 import { Shell, HidRow } from "state.slint";
@@ -129,6 +129,35 @@ export component InstallDialog inherits Dialog {
                 spacing: 8px;
                 TextButton { text: "Cancel"; clicked => { Shell.install-answer(false); } }
                 FilledButton { text: "Install"; enabled: Shell.install-name != ""; clicked => { Shell.install-answer(true); } }
+            }
+        }
+    }
+}
+
+export component BookmarkDialog inherits Dialog {
+    dialog-width: 420px;
+    dialog-height: body.preferred-height;
+    dismiss => { Shell.bookmark-answer(false); }
+    // Typing replaces the old name.
+    init => { name.focus-input(); name.select-all(); }
+    FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { Shell.bookmark-answer(false); return accept; }
+            if (e.text == Key.Return) { Shell.bookmark-answer(true); return accept; }
+            reject
+        }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text { text: Shell.bookmark-edit.title; font-size: 20px; color: Theme.on-surface; }
+            name := TextField { placeholder: "Name"; text <=> Shell.bookmark-name; accepted => { Shell.bookmark-answer(true); } }
+            TextField { placeholder: "URL"; text <=> Shell.bookmark-url; accepted => { Shell.bookmark-answer(true); } }
+            if Shell.bookmark-error != "": Text { text: Shell.bookmark-error; wrap: word-wrap; font-size: Theme.label-md; color: Theme.error; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                TextButton { text: "Cancel"; clicked => { Shell.bookmark-answer(false); } }
+                FilledButton { text: "Save"; enabled: Shell.bookmark-url != ""; clicked => { Shell.bookmark-answer(true); } }
             }
         }
     }

@@ -11,6 +11,7 @@
 
 pub mod cdp;
 pub mod client;
+pub mod drag;
 pub mod history;
 pub mod input;
 pub mod pages;

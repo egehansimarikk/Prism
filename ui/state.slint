@@ -86,6 +86,7 @@ export struct Prompt {
 // One physical device in the WebHID chooser.
 export struct HidRow { name: string, ids: string, nodes: string, blocked: bool, chmod: string, udev: string }
 export struct HidPicker { visible: bool, site: string, rows: [HidRow] }
+export struct BookmarkEdit { visible: bool, title: string }
 export struct InstallOffer { visible: bool, url: string, has-icon: bool, icon: image }
 
 export enum Popover {
@@ -130,6 +131,14 @@ export global Shell {
     in property <bool> home-button;
     in property <bool> bookmarks-bar;
     in property <[LinkRow]> bookmarks;
+    // The Name/Address dialog of the bookmarks bar.
+    in property <BookmarkEdit> bookmark-edit;
+    in-out property <string> bookmark-name;
+    in-out property <string> bookmark-url;
+    in property <string> bookmark-error;
+    callback bookmark-answer(bool);
+    // A dragged bookmark was dropped before the pill at `slot`.
+    callback move-bookmark(int, int);
     in property <[ExtensionButton]> extensions;
     in property <int> downloads-active;
     in property <float> downloads-progress;

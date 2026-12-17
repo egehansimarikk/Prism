@@ -3,6 +3,7 @@
 pub mod clipboard;
 pub mod desktop;
 pub mod favicons;
+pub mod file_drag;
 pub mod tab_icons;
 pub mod updater;
 pub mod weather;

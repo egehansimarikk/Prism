@@ -10,7 +10,7 @@ use cef::ImplCookieManager;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{App, apps, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
+use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
 use crate::adblock::LISTS;
 use crate::cef_engine::pages::Response;
 use crate::config::{self, SEARCH_ENGINES};
@@ -118,8 +118,8 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             let count = tabs.len();
             on_ui_thread(move |app| {
                 app.add_imported_tabs(tabs);
-                app.refresh_bookmarks();
             });
+            bookmarks_changed();
             let mut value = serde_json::to_value(&report)?;
             value["tabs"] = count.into();
             Ok(value)
@@ -289,12 +289,12 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 Some(id) => db().update_bookmark(id, title, &url, folder)?,
                 None => drop(db().add_bookmark(title, &url, folder)?),
             }
-            on_every_window(App::refresh_bookmarks);
+            bookmarks_changed();
             done
         }
         "bookmarks/delete" => {
             db().delete_bookmark(id(body)?)?;
-            on_every_window(App::refresh_bookmarks);
+            bookmarks_changed();
             done
         }
 

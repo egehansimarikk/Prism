@@ -274,17 +274,41 @@ export component BookmarksBar inherits Rectangle {
     height: 36px;
     background: Theme.surface;
     clip: true;
+
+    // Drag to reorder: the pill being dragged, and the gap it would land in.
+    private property <int> drag-from: -1;
+    private property <int> drop-slot: -1;
+    private property <length> drag-x;
+    // Dragged well off the bar: dropping there changes nothing.
+    private property <bool> drag-away;
+    private property <bool> marking: drag-from >= 0 && !drag-away;
+
+    // Right-click on the empty part.
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Shell.command("bookmarks-bar-menu"); }
+        }
+    }
     HorizontalLayout {
         alignment: start;
         padding-left: 12px;
         padding-bottom: 4px;
         spacing: 2px;
-        for link in Shell.bookmarks: Rectangle {
+        for link[i] in Shell.bookmarks: pill := Rectangle {
+            // This press turned into a drag, so its release is not a click.
+            private property <bool> dragged;
+            private property <bool> last: i == Shell.bookmarks.length - 1;
+            // The pointer is over this pill's stretch of the bar; the outer two take the rest.
+            private property <bool> under: root.drag-from >= 0 && (i == 0 || root.drag-x >= self.x)
+                && (self.last || root.drag-x < self.x + self.width + 2px);
+            private property <int> slot: !under ? -1 : root.drag-x < self.x + self.width / 2 ? i : i + 1;
+            changed slot => { if (self.slot >= 0) { root.drop-slot = self.slot; } }
             height: 30px;
             min-width: 40px;
             max-width: 190px;
             border-radius: 15px;
-            background: Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
+            opacity: root.drag-from == i ? 0.45 : 1;
+            background: Theme.on-surface.with-alpha(ta.has-hover && root.drag-from < 0 ? 0.08 : 0);
             animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: link.title;
@@ -297,13 +321,34 @@ export component BookmarksBar inherits Rectangle {
                 Text { text: link.title; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-lg; color: Theme.on-surface; }
             }
             ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { Shell.navigate(link.url); }
+                mouse-cursor: root.drag-from == i ? grabbing : pointer;
+                clicked => { if (!pill.dragged) { Shell.navigate(link.url); } }
+                moved => {
+                    if (!self.pressed) { return; }
+                    if (root.drag-from < 0 && abs(self.mouse-x - self.pressed-x) > 6px) {
+                        pill.dragged = true;
+                        root.drop-slot = -1;
+                        root.drag-from = i;
+                    }
+                    if (root.drag-from == i) {
+                        root.drag-x = pill.x + self.mouse-x;
+                        root.drag-away = self.mouse-y < -40px || self.mouse-y > self.height + 40px;
+                    }
+                }
                 pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { pill.dragged = false; }
+                    if (root.drag-from == i && (e.kind == PointerEventKind.cancel || (e.kind == PointerEventKind.up && e.button == PointerEventButton.left))) {
+                        if (e.kind == PointerEventKind.up && !root.drag-away && root.drop-slot >= 0) { Shell.move-bookmark(link.id, root.drop-slot); }
+                        root.drag-from = -1;
+                        root.drag-away = false;
+                    }
                     if (e.kind == PointerEventKind.up && e.button == PointerEventButton.middle) { Shell.item("open-background", link.url); }
                     if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Shell.item("bookmark-menu", link.id); }
                 }
             }
+            // The drop indicator, in the gap before this pill or after the last one.
+            if root.marking && root.drop-slot == i: Rectangle { x: -2px; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.primary; }
+            if root.marking && pill.last && root.drop-slot == i + 1: Rectangle { x: parent.width; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.primary; }
         }
     }
 }

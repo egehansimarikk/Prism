@@ -45,7 +45,12 @@ pub enum ThemeMode {
 pub struct General {
     pub search_engine_name: String,
     pub search_engine_url: String,
+    /// Reopen the last session's tabs when Prism starts.
+    pub restore_session_on_startup: bool,
+    /// What opens instead when the session is not restored (`Restore` counts as the New Tab page).
     pub startup_mode: StartupMode,
+    /// Off: closing the last tab leaves a New Tab page in its place.
+    pub close_window_with_last_tab: bool,
     pub homepage_url: String,
     pub show_home_button: bool,
     pub show_bookmarks_bar: bool,
@@ -56,7 +61,9 @@ impl Default for General {
         Self {
             search_engine_name: SEARCH_ENGINES[0].0.into(),
             search_engine_url: SEARCH_ENGINES[0].1.into(),
+            restore_session_on_startup: true,
             startup_mode: StartupMode::Restore,
+            close_window_with_last_tab: true,
             homepage_url: String::new(),
             show_home_button: false,
             show_bookmarks_bar: true,
@@ -306,7 +313,14 @@ pub struct Config {
 impl Config {
     /// Settings saved by this version, or defaults for anything unreadable.
     pub fn from_json(text: &str) -> Self {
-        serde_json::from_str::<Config>(text).unwrap_or_default().normalized()
+        let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let before_toggle = value["general"]["restore_session_on_startup"].is_null();
+        let mut config: Config = serde_json::from_value(value).unwrap_or_default();
+        // Settings from before the toggle said it with `startup_mode` alone.
+        if before_toggle {
+            config.general.restore_session_on_startup = config.general.startup_mode == StartupMode::Restore;
+        }
+        config.normalized()
     }
 
     /// Carry over what still applies from the pre-CEF `config.toml`.
@@ -316,6 +330,7 @@ impl Config {
         if config.general.startup_mode == StartupMode::NewTab {
             config.general.startup_mode = StartupMode::Restore;
         }
+        config.general.restore_session_on_startup = config.general.startup_mode == StartupMode::Restore;
         config.normalized()
     }
 
@@ -421,6 +436,31 @@ mod tests {
         assert_eq!(Config::from_json(&c.to_json()), c);
         assert_eq!(Config::from_json("{nonsense"), Config::default());
         assert_eq!(Config::from_json("{}"), Config::default());
+    }
+
+    #[test]
+    fn closing_and_restoring_are_on_by_default() {
+        for c in [Config::default(), Config::from_json("{}"), Config::from_json(r#"{"general":{"homepage_url":"a.test"}}"#)] {
+            assert!(c.general.close_window_with_last_tab && c.general.restore_session_on_startup);
+        }
+        let off = Config::default().patched(&serde_json::json!({ "general": { "close_window_with_last_tab": false, "restore_session_on_startup": false } })).unwrap();
+        let saved = Config::from_json(&off.to_json());
+        assert!(!saved.general.close_window_with_last_tab && !saved.general.restore_session_on_startup);
+        assert_eq!(saved, off);
+    }
+
+    #[test]
+    fn an_earlier_startup_choice_is_kept() {
+        for mode in ["new_tab", "custom"] {
+            let c = Config::from_json(&format!(r#"{{"general":{{"startup_mode":"{mode}"}}}}"#));
+            assert!(!c.general.restore_session_on_startup, "{mode}");
+        }
+        assert!(Config::from_json(r#"{"general":{"startup_mode":"restore"}}"#).general.restore_session_on_startup);
+        assert!(!Config::from_legacy_toml("[general]\nstartup_mode='custom'\n").general.restore_session_on_startup);
+        assert!(Config::from_legacy_toml("[general]\nstartup_mode='new_tab'\n").general.restore_session_on_startup);
+        // Once stored, the toggle counts and the mode only says what opens without it.
+        let on = Config::from_json(r#"{"general":{"startup_mode":"custom","restore_session_on_startup":true}}"#);
+        assert!(on.general.restore_session_on_startup);
     }
 
     #[test]

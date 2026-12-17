@@ -11,6 +11,7 @@ use cef::*;
 use super::history;
 use super::view::{View, ViewId, browser_settings, lock};
 use super::{emit, hardware_failed, opt_text, text};
+use crate::system::file_drag::dnd_log;
 use crate::services;
 
 /// What the pointer should look like.
@@ -220,6 +221,11 @@ wrap_render_handler! {
             host.drag_target_drag_enter(Some(&mut data), Some(&event), allowed_ops);
             *lock(&self.view.dragging) = Some(data);
             1
+        }
+
+        fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
+            // Whether the page takes what is over it; 0 = no.
+            dnd_log!("page answers: drag operation {}", operation.as_ref().0);
         }
 
         fn on_ime_composition_range_changed(

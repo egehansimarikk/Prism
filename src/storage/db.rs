@@ -12,12 +12,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
+/// 8: bookmark order (`bookmarks.position`).
 /// 7: WebHID grants (`browser_db`).
 /// 6: tab icons (`favicons`, `favicon_db`).
 /// 5: settings, session, site settings, credentials and Chromium extensions (`browser_db`).
 /// 4: New Tab shortcuts (`newtab_pins`, `newtab_hidden`).
 /// 2: userscripts and user styles (`extensions`, `extension_values`).
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS history (
@@ -34,7 +35,9 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     folder     TEXT    NOT NULL DEFAULT 'Bookmarks Bar',
     title      TEXT    NOT NULL,
     url        TEXT    NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    -- Order within the folder; gaps are allowed.
+    position   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS bookmarks_url ON bookmarks(url);
 
@@ -153,6 +156,7 @@ impl Database {
         conn.execute_batch(super::browser_db::SCHEMA).context("cannot create the browser schema")?;
         conn.execute_batch(super::topsites_db::SCHEMA).context("cannot create the New Tab shortcuts schema")?;
         conn.execute_batch(super::favicon_db::SCHEMA).context("cannot create the favicon schema")?;
+        add_bookmark_positions(&conn).context("cannot order the bookmarks")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -217,7 +221,8 @@ impl Database {
 
     pub fn add_bookmark(&self, title: &str, url: &str, folder: &str) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO bookmarks (folder, title, url, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO bookmarks (folder, title, url, created_at, position)
+             VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), -1) + 1 FROM bookmarks WHERE folder = ?1))",
             params![folder, title, url, now()],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -247,7 +252,11 @@ impl Database {
     pub fn update_bookmark(&self, id: i64, title: &str, url: &str, folder: &str) -> Result<()> {
         let folder = if folder.trim().is_empty() { BOOKMARKS_BAR } else { folder.trim() };
         self.conn.execute(
-            "UPDATE bookmarks SET title = ?2, url = ?3, folder = ?4 WHERE id = ?1",
+            // A bookmark that changes folder goes to the end of the new one.
+            "UPDATE bookmarks SET title = ?2, url = ?3, folder = ?4,
+                position = CASE WHEN folder = ?4 THEN position
+                    ELSE (SELECT COALESCE(MAX(position), -1) + 1 FROM bookmarks WHERE folder = ?4) END
+             WHERE id = ?1",
             params![id, title, url, folder],
         )?;
         Ok(())
@@ -258,12 +267,39 @@ impl Database {
         Ok(())
     }
 
+    /// Move a bookmark to `new_index` within its folder (past the end = last).
+    /// An unknown id or a move onto itself changes nothing.
+    pub fn reorder_bookmark(&self, id: i64, new_index: usize) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut ids = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id FROM bookmarks WHERE folder = (SELECT folder FROM bookmarks WHERE id = ?1) ORDER BY position, id",
+            )?;
+            stmt.query_map(params![id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?
+        };
+        let Some(from) = ids.iter().position(|&other| other == id) else { return Ok(()) };
+        let to = new_index.min(ids.len() - 1);
+        if from == to {
+            return Ok(());
+        }
+        ids.remove(from);
+        ids.insert(to, id);
+        {
+            let mut stmt = tx.prepare_cached("UPDATE bookmarks SET position = ?2 WHERE id = ?1")?;
+            for (position, id) in ids.iter().enumerate() {
+                stmt.execute(params![id, position as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_bookmarks(&self, query: &str) -> Result<Vec<Bookmark>> {
         let pattern = like_pattern(query);
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, folder, title, url, created_at FROM bookmarks
              WHERE ?1 = '%%' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' OR folder LIKE ?1 ESCAPE '\\'
-             ORDER BY folder COLLATE NOCASE, created_at",
+             ORDER BY folder COLLATE NOCASE, position, id",
         )?;
         let rows = stmt.query_map(params![pattern], row_to_bookmark)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -271,7 +307,7 @@ impl Database {
 
     pub fn bookmarks_in_folder(&self, folder: &str) -> Result<Vec<Bookmark>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, folder, title, url, created_at FROM bookmarks WHERE folder = ?1 ORDER BY created_at",
+            "SELECT id, folder, title, url, created_at FROM bookmarks WHERE folder = ?1 ORDER BY position, id",
         )?;
         let rows = stmt.query_map(params![folder], row_to_bookmark)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -385,6 +421,25 @@ impl Database {
     }
 }
 
+/// Schema 8: number the bookmarks of an older database in the order they were
+/// shown in until now (oldest first).
+fn add_bookmark_positions(conn: &Connection) -> rusqlite::Result<()> {
+    let columns: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pragma_table_info('bookmarks') WHERE name = 'position'", [], |r| r.get(0))?;
+    if columns > 0 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE bookmarks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+         UPDATE bookmarks SET position = (
+             SELECT COUNT(*) FROM bookmarks AS earlier
+             WHERE earlier.folder = bookmarks.folder
+               AND (earlier.created_at, earlier.id) < (bookmarks.created_at, bookmarks.id));",
+    )?;
+    tx.commit()
+}
+
 fn row_to_bookmark(r: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
     Ok(Bookmark { id: r.get(0)?, folder: r.get(1)?, title: r.get(2)?, url: r.get(3)?, created_at: r.get(4)? })
 }
@@ -454,6 +509,79 @@ mod tests {
         assert_eq!(s[0].url, "https://github.com/rust-lang", "host-prefix match ranks first");
         assert_eq!(db.search_omnibox("   ", 6).unwrap(), vec![]);
         assert!(db.search_omnibox("100%", 6).unwrap().is_empty(), "wildcards are escaped");
+    }
+
+    fn bar(db: &Database) -> Vec<String> {
+        db.bookmarks_in_folder(BOOKMARKS_BAR).unwrap().into_iter().map(|b| b.title).collect()
+    }
+
+    fn filled(db: &Database) -> Vec<i64> {
+        ["a", "b", "c"].iter().map(|t| db.add_bookmark(t, &format!("https://{t}.test/"), BOOKMARKS_BAR).unwrap()).collect()
+    }
+
+    #[test]
+    fn bookmarks_update_and_delete() {
+        let db = Database::open_in_memory().unwrap();
+        let ids = filled(&db);
+        db.update_bookmark(ids[1], "B2", "https://b2.test/", BOOKMARKS_BAR).unwrap();
+        assert_eq!(bar(&db), ["a", "B2", "c"], "an edit keeps the place");
+        assert!(db.is_bookmarked("https://b2.test/").unwrap());
+        db.delete_bookmark(ids[0]).unwrap();
+        db.add_bookmark("d", "https://d.test/", BOOKMARKS_BAR).unwrap();
+        assert_eq!(bar(&db), ["B2", "c", "d"], "new ones go last");
+        db.add_bookmark("x", "https://x.test/", "Other").unwrap();
+        db.update_bookmark(ids[1], "B2", "https://b2.test/", "Other").unwrap();
+        let other: Vec<_> = db.bookmarks_in_folder("Other").unwrap().into_iter().map(|b| b.title).collect();
+        assert_eq!(other, ["x", "B2"], "a moved one goes last in its new folder");
+    }
+
+    #[test]
+    fn bookmarks_reorder() {
+        let db = Database::open_in_memory().unwrap();
+        let ids = filled(&db);
+        db.reorder_bookmark(ids[0], 2).unwrap();
+        assert_eq!(bar(&db), ["b", "c", "a"], "first to last");
+        db.reorder_bookmark(ids[0], 0).unwrap();
+        assert_eq!(bar(&db), ["a", "b", "c"], "last to first");
+        db.reorder_bookmark(ids[1], 1).unwrap();
+        db.reorder_bookmark(ids[2], 99).unwrap();
+        db.reorder_bookmark(12345, 0).unwrap();
+        assert_eq!(bar(&db), ["a", "b", "c"], "no-op moves");
+        db.delete_bookmark(ids[1]).unwrap();
+        db.reorder_bookmark(ids[2], 0).unwrap();
+        assert_eq!(bar(&db), ["c", "a"], "gaps in the numbering do not matter");
+    }
+
+    #[test]
+    fn bookmark_order_survives_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        {
+            let db = Database::open(&path).unwrap();
+            let ids = filled(&db);
+            db.reorder_bookmark(ids[2], 0).unwrap();
+        }
+        assert_eq!(bar(&Database::open(&path).unwrap()), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn old_bookmarks_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE bookmarks (id INTEGER PRIMARY KEY, folder TEXT NOT NULL DEFAULT 'Bookmarks Bar',
+                     title TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 INSERT INTO bookmarks (title, url, created_at) VALUES
+                     ('late', 'https://l.test/', 30), ('early', 'https://e.test/', 10), ('tie', 'https://t.test/', 30);
+                 PRAGMA user_version = 7;",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(bar(&db), ["early", "late", "tie"]);
+        db.add_bookmark("new", "https://n.test/", BOOKMARKS_BAR).unwrap();
+        assert_eq!(bar(&db), ["early", "late", "tie", "new"]);
     }
 
     #[test]

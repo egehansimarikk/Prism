@@ -114,6 +114,7 @@ impl App {
             }
 
             "bookmark" => self.toggle_bookmark(),
+            "bookmarks-bar-menu" => self.open_bookmarks_bar_menu(),
             "open-history" => self.open_page("history"),
             "open-bookmarks" => self.open_page("bookmarks"),
             "open-downloads" => self.open_page("downloads"),

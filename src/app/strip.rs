@@ -148,6 +148,23 @@ pub struct Session {
     pub split: Option<(usize, usize)>,
 }
 
+impl Session {
+    /// What of the saved session a new window starts with: all of it, or
+    /// only the pinned tabs, which are there either way.
+    pub fn at_startup(self, restore: bool) -> Self {
+        if restore {
+            return self;
+        }
+        Self { tabs: self.tabs.into_iter().filter(|t| t.pinned).collect(), ..Self::default() }
+    }
+}
+
+/// Whether closing a window's last tab closes the window. An app window has no
+/// use for a New Tab page, so it always does.
+pub fn last_tab_closes_window(app_window: bool, close_window_with_last_tab: bool) -> bool {
+    app_window || close_window_with_last_tab
+}
+
 #[derive(Default)]
 pub struct Strip {
     pub tabs: Vec<Tab>,
@@ -487,6 +504,25 @@ mod tests {
         assert_eq!(s.remove(1).unwrap().2, Some(2));
         assert_eq!(s.split, None);
         assert_eq!(s.remove(2).unwrap().2, None);
+    }
+
+    #[test]
+    fn closing_the_last_tab_follows_the_setting() {
+        assert!(last_tab_closes_window(false, true));
+        assert!(!last_tab_closes_window(false, false));
+        assert!(last_tab_closes_window(true, true) && last_tab_closes_window(true, false));
+    }
+
+    #[test]
+    fn startup_restores_the_session_or_only_pinned_tabs() {
+        let tab = |url: &str, pinned| SavedTab { url: url.into(), pinned, ..Default::default() };
+        let saved = Session { tabs: vec![tab("https://pin.test/", true), tab("https://a.test/", false)], active: 1, split: Some((0, 1)), ..Default::default() };
+        let all = saved.clone().at_startup(true);
+        assert_eq!((all.tabs.len(), all.active, all.split), (2, 1, Some((0, 1))));
+        let fresh = saved.at_startup(false);
+        assert_eq!(fresh.tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), ["https://pin.test/"]);
+        assert_eq!((fresh.active, fresh.split), (0, None));
+        assert!(Strip::default().restore(Session::default().at_startup(false)).is_none());
     }
 
     #[test]

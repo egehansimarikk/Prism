@@ -538,6 +538,7 @@ export component TextField inherits Rectangle {
     callback accepted(string);
     callback edited(string);
     public function focus-input() { input.focus(); }
+    public function select-all() { input.select-all(); }
 
     height: 44px;
     min-width: 120px;
