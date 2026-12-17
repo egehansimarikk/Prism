@@ -136,13 +136,13 @@ The release workflow is plain scripts you can run locally. `package-stage.sh` co
 
 ```sh
 scripts/package-stage.sh target/stage
-scripts/build-tarball.sh target/stage 0.1.1 dist     # portable .tar.gz
-scripts/build-deb.sh     target/stage 0.1.1 dist     # needs dpkg-deb
-scripts/build-rpm.sh     target/stage 0.1.1 dist     # needs rpmbuild
-scripts/build-arch.sh    dist/prism-0.1.1-linux-x86_64.tar.gz 0.1.1 dist   # needs makepkg (Arch)
+scripts/build-tarball.sh target/stage 0.1.2 dist     # portable .tar.gz
+scripts/build-deb.sh     target/stage 0.1.2 dist     # needs dpkg-deb
+scripts/build-rpm.sh     target/stage 0.1.2 dist     # needs rpmbuild
+scripts/build-arch.sh    dist/prism-0.1.2-linux-x86_64.tar.gz 0.1.2 dist   # needs makepkg (Arch)
 ```
 
-Pushing a tag such as `v0.1.1` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
+Pushing a tag such as `v0.1.2` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
 
 ## Privacy
 
