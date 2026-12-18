@@ -117,6 +117,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # First, so CHANGELOG.md is in place and checkout cannot clean away the downloaded packages.
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: prism-linux-packages
@@ -148,8 +152,6 @@ jobs:
           NOTES
 
       # The section of CHANGELOG.md for this tag goes first; GitHub's generated list of commits follows it.
-      - name: Check out repository
-        uses: actions/checkout@v4
       - name: Add the release notes from CHANGELOG.md
         env:
           TAG: ${{ github.ref_name }}
