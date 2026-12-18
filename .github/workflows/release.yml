@@ -145,9 +145,30 @@ jobs:
 
           Verify downloads with \`sha256sum -c --ignore-missing SHA256SUMS.txt\`.
 
-          ### What's changed
-
           NOTES
+
+      # The section of CHANGELOG.md for this tag goes first; GitHub's generated list of commits follows it.
+      - name: Add the release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          section=$(awk -v v="$version" '
+            /^## / { on = ($2 == v || $2 == "[" v "]"); next }
+            on { sub(/^### /, "#### "); print }
+          ' CHANGELOG.md)
+          if [[ -z ${section//[[:space:]]/} ]]; then
+            echo "::error::CHANGELOG.md has no section '## [$version]' for $TAG"
+            exit 1
+          fi
+          {
+            echo "### Release notes"
+            echo
+            echo "$section"
+            echo
+            echo "### What's changed"
+            echo
+          } >>notes.md
 
       - name: Publish
         uses: softprops/action-gh-release@v2

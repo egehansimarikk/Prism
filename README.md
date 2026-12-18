@@ -45,7 +45,7 @@
 - **Chrome Web Store extensions.** Install extensions straight from the store: Prism downloads the CRX3 package, checks its signature and loads it into Chromium.
 - **Built-in shield.** Ad, tracker and cookie-banner blocking using Brave's filter engine with EasyList, EasyPrivacy, uBlock Origin and cookie-notice lists, plus cosmetic filters and scriptlets. Lists ship with the browser and refresh in the background.
 - **Fast downloads.** Large files from servers that serve byte ranges are fetched over up to 16 connections, resume where they stopped (also after a restart), queue when there are many, and can be checked against a SHA-256.
-- **Protected content.** Widevine (L3) video and music play with the module from an installed Chrome, Chromium, Brave, Edge or Vivaldi, or the one Prism downloads for itself (from its second start). The released packages bundle the stock Chromium build, which plays VP9, AV1, Opus, FLAC and MP3 but not H.264 or AAC; [`scripts/build-cef-proprietary.sh`](scripts/build-cef-proprietary.sh) builds one locally that does. Services that demand a certified browser may still refuse. `prism://settings` shows which module is in use.
+- **Protected content.** Widevine (L3) video and music play with the module from an installed Chrome, Chromium, Brave, Edge or Vivaldi, or the one Prism downloads for itself (from its second start). The released packages bundle the stock Chromium build, which plays VP9, AV1, Opus, FLAC and MP3 but not H.264 or AAC; see [H.264 and AAC](#h264-and-aac-optional) below. Services that demand a certified browser may still refuse. `prism://settings` shows which module is in use.
 - **Media hub.** Playback in any tab is exposed over MPRIS, so your desktop's media keys, lock screen and panel widgets control it.
 - **Internal pages.** `prism://newtab`, `prism://settings`, `prism://bookmarks`, `prism://history`, `prism://downloads`, `prism://extensions`, `prism://reader` and `prism://welcome`.
 - **Material You theme.** Material 3 colour roles derived from an accent colour you choose, in light and dark.
@@ -105,6 +105,16 @@ Use `--prefix DIR` with either script to pick another location. Your profiles li
 
 An x86_64 Linux system with glibc 2.35 or newer, and either Wayland or X11. The `.deb` and `.rpm` packages pull in everything Chromium needs (NSS, GBM, ALSA, GTK-free accessibility libraries and so on). For the tarball, install the same libraries yourself. An XDG desktop portal (`xdg-desktop-portal` plus the backend for your desktop) provides the file dialogs.
 
+## H.264 and AAC (optional)
+
+The Chromium in the released packages cannot play H.264 video or AAC audio. If you need them, open **Settings → General → H.264 and AAC** and choose **Download…**. Prism fetches a Chromium build that has them (about 120 MB) and, once you restart, uses it instead of the bundled one:
+
+- It is off until you ask. Nothing is downloaded or changed otherwise, and **Turn off** and **Remove** put everything back.
+- The download comes from one fixed host, `koon-os.duckdns.org`, over https. A small manifest (`https://koon-os.duckdns.org/prism/cef/manifest.json`) names the file, its size and its SHA-256; Prism checks all three, refuses a build of another CEF release than the one it was built with, and unpacks only plain files. It is native code that runs inside the browser, so only turn it on if you trust that host.
+- It is installed under `~/.local/share/prism/cef-runtime/`, next to a copy of the Prism binary, and the copy is started from the next launch on. The copy has to answer `prism --version` before it is used; if Chromium does not start from it, Prism says so and goes back to the bundled one by itself. `PRISM_STOCK_CEF=1 prism` skips it for a single run.
+
+To publish a runtime of your own, build CEF with [`scripts/build-cef-proprietary.sh`](scripts/build-cef-proprietary.sh), pack it with [`scripts/pack-cef-runtime.sh`](scripts/pack-cef-runtime.sh) (which writes the archive and the `manifest.json` for it), and serve both from the host named in `MANIFEST_URL` in [`src/cef_engine/runtime.rs`](src/cef_engine/runtime.rs).
+
 ## Build from source
 
 You need a recent stable Rust (1.88 or newer), a C++ toolchain, CMake and Ninja. The first build downloads the CEF distribution (about 1.5 GB unpacked) into `target/cef`; later builds reuse it.
@@ -136,17 +146,17 @@ The release workflow is plain scripts you can run locally. `package-stage.sh` co
 
 ```sh
 scripts/package-stage.sh target/stage
-scripts/build-tarball.sh target/stage 0.1.2 dist     # portable .tar.gz
-scripts/build-deb.sh     target/stage 0.1.2 dist     # needs dpkg-deb
-scripts/build-rpm.sh     target/stage 0.1.2 dist     # needs rpmbuild
-scripts/build-arch.sh    dist/prism-0.1.2-linux-x86_64.tar.gz 0.1.2 dist   # needs makepkg (Arch)
+scripts/build-tarball.sh target/stage 0.1.3 dist     # portable .tar.gz
+scripts/build-deb.sh     target/stage 0.1.3 dist     # needs dpkg-deb
+scripts/build-rpm.sh     target/stage 0.1.3 dist     # needs rpmbuild
+scripts/build-arch.sh    dist/prism-0.1.3-linux-x86_64.tar.gz 0.1.3 dist   # needs makepkg (Arch)
 ```
 
-Pushing a tag such as `v0.1.2` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
+Pushing a tag such as `v0.1.3` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
 
 ## Privacy
 
-Prism has no accounts and no telemetry. It contacts the network to load pages you ask for, to refresh its filter lists, to look for a newer Prism release, and for Chrome Web Store downloads you request.
+Prism has no accounts and no telemetry. It contacts the network to load pages you ask for, to refresh its filter lists, to look for a newer Prism release, and for Chrome Web Store and Chromium runtime (H.264 and AAC) downloads you request.
 
 ## Contributing
 

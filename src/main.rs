@@ -53,7 +53,17 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = cef_engine::run_subprocess() {
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    // The opt-in Chromium runtime with H.264 and AAC: start again from it, if the user chose that.
+    cef_engine::runtime::use_installed();
+    let result = run(&cli);
+    if cef_engine::runtime::restart_requested() {
+        // Chromium is shut down: the same profile, started afresh.
+        let mut args: Vec<std::ffi::OsString> = cli.profile.iter().flat_map(|p| ["--profile".into(), p.into()]).collect();
+        args.extend(cli.disable_gpu.then(|| "--disable-gpu".into()));
+        eprintln!("prism: could not restart: {}", cef_engine::runtime::relaunch(&args));
+    }
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("prism: {err:#}");
@@ -82,7 +92,7 @@ fn services_integration() {
     std::thread::spawn(system::desktop::ensure_desktop_integration);
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: &Cli) -> Result<()> {
     let app_url = cli.app.as_deref().map(webapps::app_url).transpose()?;
     // Chromium's DevTools pipe needs fds 3 and 4: before a window or file can take them.
     cef_engine::reserve_pipe()?;
@@ -115,7 +125,10 @@ fn run(cli: Cli) -> Result<()> {
         widevine: config.engine.widevine_path.clone(),
     };
     let chromium = services.dir.join("chromium");
-    match cef_engine::start(&launch, &chromium)? {
+    let started = cef_engine::start(&launch, &chromium).inspect_err(cef_engine::runtime::start_failed)?;
+    // From a downloaded Chromium runtime: it works, so the next start may use it again.
+    cef_engine::runtime::started();
+    match started {
         Started::HandedOver => return Ok(()),
         Started::Running => {}
     }

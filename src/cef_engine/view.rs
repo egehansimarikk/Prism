@@ -53,7 +53,12 @@ pub struct Inner {
     window: AtomicU32,
     /// A `Frame` event is already on its way to the UI.
     pub frame_pending: AtomicBool,
+    /// A drag that started inside the page and that Prism plays through itself.
     pub dragging: Mutex<Option<DragData>>,
+    /// The left button is down, as far as Chromium has been told (written on the CEF UI thread).
+    pub left_down: AtomicBool,
+    /// The page took the last drag position as a target.
+    pub drag_accepted: AtomicBool,
     width: AtomicI32,
     height: AtomicI32,
     scale: AtomicU32,
@@ -103,6 +108,8 @@ impl View {
             window: AtomicU32::new(window),
             frame_pending: AtomicBool::new(false),
             dragging: Mutex::default(),
+            left_down: AtomicBool::new(false),
+            drag_accepted: AtomicBool::new(false),
             width: AtomicI32::new(geometry.width.max(1)),
             height: AtomicI32::new(geometry.height.max(1)),
             scale: AtomicU32::new(geometry.scale.to_bits()),

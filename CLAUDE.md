@@ -72,6 +72,10 @@ HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and
 - `cef_engine/pipe.rs`: browser-wide DevTools over `--remote-debugging-pipe` (fds 3/4), the only way to load Chrome extensions at run time (`extensions/manager.rs`).
 - `hid/`: Prism's own `navigator.hid`, since CEF has no device chooser off screen.
 
+### Optional CEF runtime (H.264/AAC)
+
+`cef_engine/runtime.rs`. Opt-in from `prism://settings`: downloads the `.tar.zst` named by the manifest at `MANIFEST_URL` (https, same host, SHA-256 and size checked, plain files only) into `<data>/cef-runtime/<release>-<sha8>/` and puts a copy of the Prism binary beside it. `libcef.so` is linked in (`DT_NEEDED`), so it cannot be swapped in-process: `main` calls `runtime::use_installed()` after `Cli::parse()` and `exec`s the copy (env `PRISM_CEF_RUNTIME`, `PRISM_REAL_EXE`). Use `updater::current_exe_path()`, never `current_exe()`, to name Prism for launchers and child processes. The copy must pass `--version` first; a start that never reaches `runtime::started()` (state `starting` pid dead) or a failed `start()` switches the runtime off and falls back to stock (`PRISM_STOCK_CEF=1` forces that). The runtime's CEF release must equal `CEF_VERSION` in `build.rs` (exported as `PRISM_CEF_VERSION`). Restart = `runtime::request_restart()` + quit; `main` re-execs after `cef::shutdown`. `scripts/pack-cef-runtime.sh` makes archive and manifest.
+
 ### Downloads
 
 Two transfer paths behind `downloads::Downloads`. Chromium handles everything by default. For large `GET` downloads from servers that serve byte ranges, `downloads/native.rs` cancels Chromium's stream and runs `downloads/segmented.rs`, carrying over cookies (read from CEF, never stored), `Referer` and `User-Agent`. Partial files are `<name>.prismpart` with resume data in `.prismpart.meta`; a download interrupted by a restart stays resumable.

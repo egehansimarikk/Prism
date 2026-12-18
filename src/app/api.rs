@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
 use crate::adblock::LISTS;
-use crate::cef_engine::{pages::Response, widevine};
+use crate::cef_engine::{pages::Response, runtime, widevine};
 use crate::config::{self, SEARCH_ENGINES};
 use crate::extensions::catalog::CATALOG;
 use crate::extensions::userscripts::meta::Kind;
@@ -204,7 +204,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             if app.profile == services.profile_id {
                 on_ui_thread(move |_| open_app_window(&app.url));
             } else {
-                let exe = std::env::current_exe().context("cannot find the Prism executable")?;
+                let exe = updater::current_exe_path().context("cannot find the Prism executable")?;
                 std::process::Command::new(exe)
                     .args([format!("--app={}", app.url), format!("--profile={}", app.profile)])
                     .stdin(std::process::Stdio::null())
@@ -402,6 +402,34 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             Ok(json!({ "id": id }))
         }
 
+        // ---------------- Chromium runtime with H.264 and AAC ----------------
+        "runtime" => Ok(serde_json::to_value(runtime::status())?),
+        "runtime/check" => {
+            let manifest = wait(runtime::fetch_manifest(runtime::MANIFEST_URL))?;
+            Ok(json!({ "version": manifest.cef_version, "size": manifest.size_bytes }))
+        }
+        "runtime/install" => {
+            runtime::begin_install(services.runtime.handle())?;
+            Ok(serde_json::to_value(runtime::status())?)
+        }
+        "runtime/cancel" => {
+            runtime::cancel_install();
+            done
+        }
+        "runtime/enable" => {
+            runtime::set_enabled(body["on"] == true)?;
+            Ok(serde_json::to_value(runtime::status())?)
+        }
+        "runtime/remove" => {
+            runtime::remove()?;
+            Ok(serde_json::to_value(runtime::status())?)
+        }
+        "runtime/restart" => {
+            runtime::request_restart();
+            on_every_window(|app| app.quit());
+            done
+        }
+
         // ---------------- Reader ----------------
         "reader" => Ok(serde_json::to_value(&services.config().reader)?),
         _ => Err(anyhow!("unknown call {call:?}")),
@@ -424,6 +452,7 @@ fn settings() -> Result<Value> {
         "chromium": format!("{}.{}.{}", cef::sys::CHROME_VERSION_MAJOR, cef::sys::CHROME_VERSION_MINOR, cef::sys::CHROME_VERSION_BUILD),
         "data": services.dir,
         "widevine": widevine_status(&config.engine.widevine_path),
+        "runtime": runtime::status(),
     }))
 }
 

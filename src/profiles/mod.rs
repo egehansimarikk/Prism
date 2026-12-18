@@ -183,7 +183,7 @@ fn pick(value: &str, allowed: &[&str]) -> String {
 
 /// Open a profile in a window of its own.
 pub fn launch(id: &str) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot find the Prism executable")?;
+    let exe = crate::system::updater::current_exe_path().context("cannot find the Prism executable")?;
     std::process::Command::new(exe)
         .arg(format!("--profile={id}"))
         .stdin(std::process::Stdio::null())

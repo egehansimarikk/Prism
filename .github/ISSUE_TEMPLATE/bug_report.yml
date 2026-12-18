@@ -1,0 +1,60 @@
+name: Bug Report
+description: Report a crash, rendering issue, playback bug, or unexpected behavior in Prism.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Prism
+        2. Go to ...
+        3. Click ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Prism version
+      placeholder: e.g. v0.1.3
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cef_type
+    attributes:
+      label: CEF build
+      description: Are you using the stock GitHub Release build or a custom H.264/AAC build?
+      options:
+        - Stock CEF (GitHub Release)
+        - Proprietary codecs CEF (opt-in download)
+        - Built locally with build-cef-proprietary.sh
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: System environment
+      description: Distro, desktop environment, and session type.
+      placeholder: e.g. PikaOS / Fedora 45, KDE Plasma 6, Wayland
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal output / logs
+      description: Optional output from running `prism` in a terminal.
+      render: shell

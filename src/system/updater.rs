@@ -16,6 +16,10 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The executable path, without the " (deleted)" the kernel appends after a
 /// package upgrade replaced the running binary.
 pub fn current_exe_path() -> Option<PathBuf> {
+    // From a downloaded Chromium runtime Prism runs as a copy; launchers must name the real one.
+    if let Some(real) = crate::cef_engine::runtime::real_exe() {
+        return Some(real);
+    }
     let exe = std::env::current_exe().ok()?;
     let text = exe.to_string_lossy();
     Some(match text.strip_suffix(" (deleted)") {

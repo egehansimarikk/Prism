@@ -9,6 +9,8 @@ fn main() {
     println!("cargo::rerun-if-changed=ui");
     println!("cargo::rerun-if-changed=assets");
     println!("cargo::rerun-if-env-changed=CEF_PATH");
+    // The runtime a downloaded Chromium has to match (see src/cef_engine/runtime.rs).
+    println!("cargo::rustc-env=PRISM_CEF_VERSION={CEF_VERSION}");
 
     // Installed layouts first (next to the binary, or in a `cef` folder), then the build tree.
     for dir in ["$ORIGIN", "$ORIGIN/cef", "$ORIGIN/../lib/prism"] {

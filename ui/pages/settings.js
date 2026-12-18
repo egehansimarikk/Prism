@@ -55,7 +55,8 @@ function general() {
     flag("tabs", "sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
     data.config.tabs.sleep_enabled && row("Sleep after", "Minutes without use. Pinned tabs and tabs that play sound stay awake.", number(data.config.tabs.sleep_minutes, 1, 1440, "Minutes", (n) => change({ tabs: { sleep_minutes: n } }))),
     flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote)),
-  h("h2", {}, "Protected content"), widevine()];
+  h("h2", {}, "Protected content"), widevine(),
+  h("h2", {}, "H.264 and AAC"), codecs()];
 }
 
 /** Whether DRM-protected video and music can play, and with which module. */
@@ -74,6 +75,67 @@ function widevine() {
     row("Widevine", next ? `${status} Restart Prism to use ${next}.` : status),
     row("Widevine folder", badPath ? "There is no Widevine module in this folder." : "Only needed for a copy Prism does not find. " + reloadNote, path),
     row("Limits", (h264 ? "" : "This build has no H.264 or AAC, so media that needs them cannot play. ") + "Some services refuse browsers they have not certified."));
+}
+
+const megabytes = (bytes) => `${Math.round(bytes / 1048576)} MB`;
+
+/**
+ * The stock Chromium in Prism's packages cannot play H.264 or AAC. A runtime that can is
+ * downloaded when the user asks, from a fixed host, and used from the next start on.
+ * The card redraws itself while the download runs.
+ */
+function codecs() {
+  const box = h("div", { class: "card" });
+  let state = data.runtime;
+  let timer;
+  const set = (next) => { state = next; draw(); };
+  const call = (name, body) => async () => set(await api(name, body));
+  const watch = () => {
+    clearTimeout(timer);
+    // Checked when the timer fires: the card is not on the page yet while it is first drawn.
+    if (state.job.running) timer = setTimeout(() => box.isConnected && attempt(async () => set(await api("runtime"))), 500);
+  };
+
+  const download = async () => {
+    const offer = await api("runtime/check");
+    const note = h("p", {}, `Prism downloads Chromium ${offer.version.split("+")[0]} with H.264 and AAC (${megabytes(offer.size)}) from ${state.host}. `,
+      "The file is checked against the checksum in the server's manifest before anything is installed. It is used only if you keep it turned on, and you can remove it at any time.");
+    if (await dialog("Download the runtime?", note, "Download", () => api("runtime/install").then(set))) watch();
+  };
+  const restart = button("Restart Prism", async () => { await api("runtime/restart"); toast("Restarting…"); }, "primary");
+
+  const draw = () => {
+    const { installed, enabled, active, failure, job, supported } = state;
+    // Ask Chromium itself, so the card never claims more than the engine can do.
+    const plays = document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== "";
+    const rows = [];
+    if (!supported) {
+      rows.push(row("H.264 and AAC", "There is no prebuilt runtime for this system."));
+    } else if (job.running) {
+      const text = { manifest: "Looking for the runtime…", download: `Downloading… ${megabytes(job.done)} of ${megabytes(job.total)}`, unpack: "Unpacking…", check: "Checking that it starts…" }[job.phase] ?? "Working…";
+      rows.push(row("Getting the runtime", text,
+        h("progress", { style: "width:160px", max: job.total || 1, value: job.phase === "download" ? job.done : job.phase === "manifest" ? undefined : job.total }),
+        button("Cancel", call("runtime/cancel"), "text")));
+    } else if (installed && active && plays) {
+      rows.push(row("H.264 and AAC play", `Using the downloaded Chromium ${installed.version.split("+")[0]}.`, button("Turn off", call("runtime/enable", { on: false }), "text")));
+    } else if (installed && enabled) {
+      rows.push(row("Downloaded and on", "Restart Prism to play H.264 and AAC.", restart, button("Turn off", call("runtime/enable", { on: false }), "text")));
+    } else if (installed) {
+      rows.push(row("Downloaded, turned off", `Chromium ${installed.version.split("+")[0]}. Turn it on to play H.264 and AAC.`, button("Turn on", call("runtime/enable", { on: true }), "primary")));
+    } else {
+      rows.push(row(plays ? "H.264 and AAC play" : "H.264 and AAC do not play",
+        plays ? "This Prism was built with them." : "This Prism plays VP9, AV1, Opus, FLAC and MP3. Many sites also use H.264 and AAC; Prism can download a Chromium that plays them.",
+        !plays && button("Download…", download, "primary")));
+    }
+    if (installed && !job.running) rows.push(row("Remove the download", "Frees its disk space. Prism goes back to the Chromium it came with at the next start.",
+      button("Remove", async () => { if (await confirm("Remove the downloaded runtime?", "H.264 and AAC stop playing after the next start.", "Remove")) set(await api("runtime/remove")); }, "text danger")));
+    if (job.phase === "failed" && job.error && !job.running) rows.push(row("The download did not work", job.error, button("Try again", download, "text")));
+    if (failure && !job.running) rows.push(row("Prism went back to its own Chromium", failure));
+    box.replaceChildren(...rows);
+    watch();
+  };
+  draw();
+  return box;
 }
 
 function appearance() {

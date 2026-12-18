@@ -28,6 +28,8 @@ use x11rb::wrapper::ConnectionExt as _;
 const TYPES: [&str; 5] = ["text/html", "image/png", "text/uri-list", "text/plain;charset=utf-8", "chromium/x-web-custom-data"];
 const LIMIT: usize = 64 << 20;
 const TEXT: &str = "text/plain;charset=utf-8";
+/// The names clients ask the plain text by, best first.
+const TEXT_NAMES: [&str; 5] = [TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"];
 
 type Contents = HashMap<String, Vec<u8>>;
 
@@ -121,7 +123,11 @@ fn wayland_contents() -> Contents {
     let Ok(types) = paste::get_mime_types(clipboard, seat) else { return out };
     for kind in TYPES {
         let wanted = match kind {
-            TEXT if types.iter().any(|t| t.starts_with("text/plain") || t == "UTF8_STRING") => paste::MimeType::Text,
+            // Never `MimeType::Text`: without a plain-text type it takes any `text/*`, HTML included.
+            TEXT => match TEXT_NAMES.iter().find(|name| types.contains(**name)) {
+                Some(name) => paste::MimeType::Specific(name),
+                None => continue,
+            },
             _ if types.contains(kind) => paste::MimeType::Specific(kind),
             _ => continue,
         };
@@ -180,21 +186,38 @@ fn just_given(contents: &Contents) -> bool {
     GIVEN.lock().is_ok_and(|g| g.as_ref().is_some_and(|(at, given)| at.elapsed() < Duration::from_secs(2) && given == contents))
 }
 
+/// What goes on the Wayland clipboard, in the order it is advertised: the plain text
+/// under every name clients use for it, then the rest.
+///
+/// wl-clipboard-rs would otherwise fill the plain-text names from the *first text-like
+/// source*. Contents come from a `HashMap`, so now and then that was the HTML, and a
+/// terminal pasting `text/plain;charset=utf-8` got `<span class="hljs-string">…`.
+fn wayland_offer(contents: &Contents) -> Vec<(&str, &[u8])> {
+    let mut offer: Vec<(&str, &[u8])> = Vec::new();
+    if let Some(text) = contents.get(TEXT) {
+        offer.extend(TEXT_NAMES.iter().map(|name| (*name, text.as_slice())));
+    }
+    offer.extend(TYPES.iter().filter(|kind| **kind != TEXT).filter_map(|kind| Some((*kind, contents.get(*kind)?.as_slice()))));
+    offer
+}
+
 fn give_to_wayland(contents: &Contents) {
     if let Ok(mut given) = GIVEN.lock() {
         *given = Some((Instant::now(), contents.clone()));
     }
-    let sources: Vec<copy::MimeSource> = contents
-        .iter()
+    let sources: Vec<copy::MimeSource> = wayland_offer(contents)
+        .into_iter()
         .map(|(kind, data)| copy::MimeSource {
-            source: copy::Source::Bytes(data.clone().into_boxed_slice()),
-            mime_type: if kind == TEXT { copy::MimeType::Text } else { copy::MimeType::Specific(kind.clone()) },
+            source: copy::Source::Bytes(data.into()),
+            mime_type: copy::MimeType::Specific(kind.to_string()),
         })
         .collect();
     if sources.is_empty() {
         return;
     }
-    if let Err(err) = copy::Options::new().copy_multi(sources) {
+    let mut options = copy::Options::new();
+    options.omit_additional_text_mime_types(true);
+    if let Err(err) = options.copy_multi(sources) {
         eprintln!("prism: the copied text did not reach other programs: {err}");
     }
 }
@@ -316,5 +339,39 @@ impl Bridge {
         self.x.send_event(false, request.requestor, EventMask::NO_EVENT, reply)?;
         self.x.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds<'a>(offer: &'a [(&'a str, &'a [u8])]) -> Vec<&'a str> {
+        offer.iter().map(|(kind, _)| *kind).collect()
+    }
+
+    #[test]
+    fn plain_text_is_offered_first_and_never_as_html() {
+        // Many runs: the order of a HashMap changes from one to the next.
+        for _ in 0..50 {
+            let contents = Contents::from([
+                ("text/html".to_string(), b"<span class=\"hljs-string\">a</span>".to_vec()),
+                (TEXT.to_string(), b"a".to_vec()),
+                ("text/uri-list".to_string(), b"file:///a".to_vec()),
+                ("image/png".to_string(), vec![1, 2, 3]),
+            ]);
+            let offer = wayland_offer(&contents);
+            assert_eq!(kinds(&offer), [TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT", "text/html", "image/png", "text/uri-list"]);
+            for (kind, data) in &offer[..5] {
+                assert_eq!(*data, b"a", "{kind} must hold the plain text");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_made_up_for_a_copy_without_text() {
+        let contents = Contents::from([("image/png".to_string(), vec![1])]);
+        assert_eq!(kinds(&wayland_offer(&contents)), ["image/png"]);
+        assert!(wayland_offer(&Contents::new()).is_empty());
     }
 }

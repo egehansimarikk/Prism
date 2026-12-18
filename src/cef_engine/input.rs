@@ -3,6 +3,9 @@
 //! Keys come straight from winit (not through Slint's key events) because
 //! pages need physical key codes, repeats and key-up events.
 
+use std::sync::atomic::Ordering;
+
+use cef::sys::cef_drag_operations_mask_t as Operation;
 use cef::*;
 use slint::winit_030::winit;
 use winit::event::{ElementState, KeyEvent as WinitKey};
@@ -10,7 +13,7 @@ use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, Physi
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::platform::scancode::PhysicalKeyExtScancode;
 
-use super::view::View;
+use super::view::{View, lock};
 
 pub const SHIFT: u32 = 1 << 1;
 pub const CONTROL: u32 = 1 << 2;
@@ -237,15 +240,41 @@ impl Button {
     }
 }
 
+/// End the drag Prism plays through inside the page (see `Render::start_dragging`).
+/// Without this Chromium stays in its drag and Prism keeps sending drag positions
+/// instead of mouse moves, so no text can be selected any more.
+fn end_drag(view: &View, host: &BrowserHost, event: &MouseEvent, dropped: bool) {
+    let accepted = view.drag_accepted.swap(false, Ordering::AcqRel);
+    if dropped {
+        host.drag_target_drop(Some(event));
+    } else {
+        host.drag_target_drag_leave();
+    }
+    // What the page agreed to: a drag nobody wanted must not look like a move,
+    // or the dragged text would be taken out of its source.
+    let operation = if dropped && accepted { Operation::DRAG_OPERATION_MOVE } else { Operation::DRAG_OPERATION_NONE };
+    host.drag_source_ended_at(event.x, event.y, operation.into());
+    host.drag_source_system_drag_ended();
+}
+
+/// The drag has to end even when its button release never came (or came before the drag began).
+fn drag_is_stale(flags: u32) -> bool {
+    flags & LEFT_BUTTON == 0
+}
+
 pub fn mouse_move(view: &View, x: i32, y: i32, flags: u32, leave: bool) {
     let view_ = view.clone();
     view.with_host(move |_, host| {
         let event = MouseEvent { x, y, modifiers: flags };
-        if super::view::lock(&view_.dragging).is_some() {
-            host.drag_target_drag_over(Some(&event), cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_EVERY.into());
-        } else {
-            host.send_mouse_move_event(Some(&event), i32::from(leave));
+        if lock(&view_.dragging).is_some() {
+            if !drag_is_stale(flags) {
+                host.drag_target_drag_over(Some(&event), Operation::DRAG_OPERATION_EVERY.into());
+                return;
+            }
+            lock(&view_.dragging).take();
+            end_drag(&view_, host, &event, false);
         }
+        host.send_mouse_move_event(Some(&event), i32::from(leave));
     });
 }
 
@@ -253,10 +282,11 @@ pub fn mouse_button(view: &View, x: i32, y: i32, flags: u32, button: Button, up:
     let view_ = view.clone();
     view.with_host(move |_, host| {
         let event = MouseEvent { x, y, modifiers: flags };
-        if up && super::view::lock(&view_.dragging).take().is_some() {
-            host.drag_target_drop(Some(&event));
-            host.drag_source_ended_at(x, y, cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_MOVE.into());
-            host.drag_source_system_drag_ended();
+        if button == Button::Left {
+            view_.left_down.store(!up, Ordering::Release);
+        }
+        if up && lock(&view_.dragging).take().is_some() {
+            end_drag(&view_, host, &event, true);
         }
         let kind = match button {
             Button::Left => MouseButtonType::LEFT,

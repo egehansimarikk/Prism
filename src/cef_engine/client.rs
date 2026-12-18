@@ -214,10 +214,19 @@ wrap_render_handler! {
             &self, browser: Option<&mut Browser>, drag_data: Option<&mut DragData>, allowed_ops: DragOperationsMask, x: i32, y: i32,
         ) -> i32 {
             let (Some(host), Some(data)) = (browser.and_then(|b| b.host()), drag_data) else { return 0 };
+            if !self.view.left_down.load(Ordering::Acquire) {
+                // Blink only gets here after a delay: the button may be up already, and then
+                // nothing would ever end this drag. Say so at once.
+                dnd_log!("drag began after the button went up; ended at once");
+                host.drag_source_ended_at(x, y, cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_NONE.into());
+                host.drag_source_system_drag_ended();
+                return 1;
+            }
             // Dragging works inside the page; the page is both source and target.
             let Some(mut data) = ImplDragData::clone(data) else { return 0 };
             data.reset_file_contents();
             let event = MouseEvent { x, y, modifiers: 0 };
+            self.view.drag_accepted.store(false, Ordering::Release);
             host.drag_target_drag_enter(Some(&mut data), Some(&event), allowed_ops);
             *lock(&self.view.dragging) = Some(data);
             1
@@ -226,6 +235,7 @@ wrap_render_handler! {
         fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
             // Whether the page takes what is over it; 0 = no.
             dnd_log!("page answers: drag operation {}", operation.as_ref().0);
+            self.view.drag_accepted.store(operation.as_ref().0 != 0, Ordering::Release);
         }
 
         fn on_ime_composition_range_changed(
