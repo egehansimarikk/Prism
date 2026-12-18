@@ -14,28 +14,53 @@ use super::{Family, Harvest, Page, Source, Visit, Wanted, part, snapshot};
 use crate::storage::db::BOOKMARKS_BAR;
 use crate::vault::{Login, keyring};
 
-/// `(folder under $HOME, name, keyring application)`.
-const ROOTS: [(&str, &str, &str); 12] = [
-    (".config/google-chrome", "Google Chrome", "chrome"),
-    (".config/chromium", "Chromium", "chromium"),
-    (".config/BraveSoftware/Brave-Browser", "Brave", "brave"),
-    (".config/microsoft-edge", "Microsoft Edge", "chromium"),
-    (".config/vivaldi", "Vivaldi", "chrome"),
-    (".config/opera", "Opera", "chromium"),
-    (".config/google-chrome-beta", "Chrome Beta", "chrome"),
-    (".var/app/com.google.Chrome/config/google-chrome", "Chrome (Flatpak)", "chrome"),
-    (".var/app/org.chromium.Chromium/config/chromium", "Chromium (Flatpak)", "chromium"),
-    (".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser", "Brave (Flatpak)", "brave"),
-    ("snap/chromium/common/chromium", "Chromium (Snap)", "chromium"),
-    ("snap/brave/current/.config/BraveSoftware/Brave-Browser", "Brave (Snap)", "brave"),
+/// What a root folder is relative to.
+#[derive(Clone, Copy)]
+enum Base {
+    /// `$XDG_CONFIG_HOME`, normally `~/.config`.
+    Config,
+    /// `$HOME`: Flatpak and Snap keep their own copy of `~/.config` there.
+    Home,
+}
+
+/// `(base, folder below it, name, keyring application)`. Beta, dev and
+/// nightly builds share the keyring `application` of their stable browser.
+/// Only Chrome ("chrome"), Chromium ("chromium") and Brave ("brave") were
+/// confirmed; the values for Edge, Vivaldi and Opera are unverified.
+const ROOTS: [(Base, &str, &str, &str); 22] = [
+    (Base::Config, "google-chrome", "Google Chrome", "chrome"),
+    (Base::Config, "chromium", "Chromium", "chromium"),
+    (Base::Config, "BraveSoftware/Brave-Browser", "Brave", "brave"),
+    (Base::Config, "microsoft-edge", "Microsoft Edge", "chromium"),
+    (Base::Config, "vivaldi", "Vivaldi", "chrome"),
+    (Base::Config, "opera", "Opera", "chromium"),
+    (Base::Config, "google-chrome-beta", "Chrome Beta", "chrome"),
+    (Base::Config, "google-chrome-unstable", "Chrome Dev", "chrome"),
+    (Base::Config, "BraveSoftware/Brave-Browser-Beta", "Brave Beta", "brave"),
+    (Base::Config, "BraveSoftware/Brave-Browser-Nightly", "Brave Nightly", "brave"),
+    (Base::Config, "microsoft-edge-beta", "Microsoft Edge Beta", "chromium"),
+    (Base::Config, "microsoft-edge-dev", "Microsoft Edge Dev", "chromium"),
+    (Base::Home, ".var/app/com.google.Chrome/config/google-chrome", "Chrome (Flatpak)", "chrome"),
+    (Base::Home, ".var/app/com.google.ChromeDev/config/google-chrome-unstable", "Chrome Dev (Flatpak)", "chrome"),
+    (Base::Home, ".var/app/org.chromium.Chromium/config/chromium", "Chromium (Flatpak)", "chromium"),
+    (Base::Home, ".var/app/io.github.ungoogled_software.ungoogled_chromium/config/chromium", "ungoogled-chromium (Flatpak)", "chromium"),
+    (Base::Home, ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser", "Brave (Flatpak)", "brave"),
+    (Base::Home, ".var/app/com.microsoft.Edge/config/microsoft-edge", "Microsoft Edge (Flatpak)", "chromium"),
+    (Base::Home, ".var/app/com.vivaldi.Vivaldi/config/vivaldi", "Vivaldi (Flatpak)", "chrome"),
+    (Base::Home, ".var/app/com.opera.Opera/config/opera", "Opera (Flatpak)", "chromium"),
+    (Base::Home, "snap/chromium/common/chromium", "Chromium (Snap)", "chromium"),
+    (Base::Home, "snap/brave/current/.config/BraveSoftware/Brave-Browser", "Brave (Snap)", "brave"),
 ];
 /// Seconds between 1601-01-01 and 1970-01-01.
 const EPOCH_SHIFT: i64 = 11_644_473_600;
 
-pub fn detect(home: &Path) -> Vec<Source> {
+pub fn detect(home: &Path, config: &Path) -> Vec<Source> {
     let mut found = Vec::new();
-    for (root, browser, keyring) in ROOTS {
-        let root = home.join(root);
+    for (base, root, browser, keyring) in ROOTS {
+        let root = match base {
+            Base::Config => config.join(root),
+            Base::Home => home.join(root),
+        };
         let names = profile_names(&root);
         let mut dirs: Vec<_> = std::fs::read_dir(&root)
             .into_iter()
@@ -82,12 +107,14 @@ pub fn read(profile: &Path, application: &str, wanted: Wanted) -> Harvest {
         harvest.bookmarks = part(notes, "Bookmarks", bookmarks(&profile.join("Bookmarks")));
     }
     if wanted.history && profile.join("History").exists() {
-        harvest.history = part(notes, "History", history(profile));
+        let result = history(profile, notes);
+        harvest.history = part(notes, "History", result);
     }
     if wanted.passwords && profile.join("Login Data").exists() {
         let application = application.to_string();
-        let secret = move || keyring::find(HashMap::from([("application".to_string(), application)])).ok().flatten();
-        (harvest.logins, harvest.unreadable) = part(notes, "Passwords", logins(profile, secret));
+        let secret = move || keyring::find(HashMap::from([("application".to_string(), application)]));
+        let result = logins(profile, secret, notes);
+        (harvest.logins, harvest.unreadable) = part(notes, "Passwords", result);
     }
     if wanted.tabs {
         harvest.tabs = open_tabs(profile).unwrap_or_default();
@@ -116,8 +143,8 @@ fn bookmarks(path: &Path) -> Result<Vec<Page>> {
     Ok(out)
 }
 
-fn history(profile: &Path) -> Result<Vec<Visit>> {
-    let db = snapshot(&profile.join("History"))?;
+fn history(profile: &Path, notes: &mut Vec<String>) -> Result<Vec<Visit>> {
+    let db = snapshot(&profile.join("History"), notes)?;
     let mut stmt = db.conn.prepare("SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 AND last_visit_time > 0")?;
     let rows = stmt.query_map([], |r| {
         Ok(Visit { url: r.get(0)?, title: r.get(1)?, visits: r.get(2)?, last: r.get::<_, i64>(3)? / 1_000_000 - EPOCH_SHIFT })
@@ -136,28 +163,60 @@ fn decrypt(key: &[u8; 16], data: &[u8]) -> Option<String> {
     String::from_utf8(plain).ok()
 }
 
-fn logins(profile: &Path, secret: impl FnOnce() -> Option<Vec<u8>>) -> Result<(Vec<Login>, usize)> {
-    let db = snapshot(&profile.join("Login Data"))?;
+/// `secret` returns every keyring secret stored for the browser; it is only
+/// called when a `v11` password needs it. Why it failed goes into `notes`.
+fn logins(
+    profile: &Path,
+    secret: impl FnOnce() -> Result<Vec<Vec<u8>>, keyring::Error>,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<Login>, usize)> {
+    let db = snapshot(&profile.join("Login Data"), notes)?;
     let mut stmt = db.conn.prepare(
         "SELECT origin_url, username_value, password_value FROM logins WHERE blacklisted_by_user = 0 AND length(password_value) > 0",
     )?;
     let rows: Vec<(String, String, Vec<u8>)> =
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
     // Only ask the keyring if something needs it.
-    let keyring_key = rows.iter().any(|r| r.2.starts_with(b"v11")).then(secret).flatten().map(|s| derive(&s));
+    let (mut keyring_keys, mut keyring_error) = (Vec::new(), None);
+    if rows.iter().any(|r| r.2.starts_with(b"v11")) {
+        match secret() {
+            Ok(secrets) => keyring_keys = secrets.iter().map(|s| derive(s)).collect(),
+            Err(err) => keyring_error = Some(err),
+        }
+    }
     let fixed = [derive(b"peanuts"), derive(b"")];
-    let (mut out, mut unreadable) = (Vec::new(), 0);
+    let (mut out, mut unreadable, mut keyring_failed) = (Vec::new(), 0, 0);
     for (url, username, sealed) in rows {
         let Some(origin) = crate::vault::origin_of(&url) else { continue };
         let password = match sealed.get(..3) {
             Some(b"v10") => fixed.iter().find_map(|k| decrypt(k, &sealed[3..])),
-            Some(b"v11") => keyring_key.iter().chain(&fixed).find_map(|k| decrypt(k, &sealed[3..])),
+            Some(b"v11") => {
+                let found = keyring_keys.iter().chain(&fixed).find_map(|k| decrypt(k, &sealed[3..]));
+                keyring_failed += usize::from(found.is_none());
+                found
+            }
             _ => String::from_utf8(sealed).ok(),
         };
         match password {
             Some(password) => out.push(Login { origin, username, password }),
             None => unreadable += 1,
         }
+    }
+    if keyring_failed > 0 {
+        notes.push(match keyring_error {
+            Some(err) => {
+                let hint = if err == keyring::Error::NoItem {
+                    " A browser started with --password-store=kwallet5 or kwallet6 keeps its key in KWallet, which cannot be read."
+                } else {
+                    ""
+                };
+                format!("{keyring_failed} passwords are sealed with a key from the desktop keyring, which could not be used: {err}.{hint}")
+            }
+            None => format!(
+                "{keyring_failed} passwords are sealed with a key from the desktop keyring, but none of its {} matching items fits.",
+                keyring_keys.len()
+            ),
+        });
     }
     Ok((out, unreadable))
 }
@@ -294,18 +353,73 @@ mod tests {
         session.extend(command(16, &2i32.to_le_bytes()));
         std::fs::write(dir.join("Sessions/Session_1"), session).unwrap();
 
-        let found = detect(home.path());
+        let found = detect(home.path(), &home.path().join(".config"));
         assert_eq!((found.len(), found[0].browser.as_str(), found[0].profile.as_str()), (1, "Brave", "Ada"));
         let h = read(&dir, "brave", Wanted { passwords: false, ..Wanted::default() });
         assert_eq!(h.bookmarks.iter().map(|b| b.folder.as_str()).collect::<Vec<_>>(), [BOOKMARKS_BAR, "F"]);
         assert_eq!(h.history[0].last, 1_700_000_000);
         assert_eq!(h.tabs, ["https://a.test/second"]);
 
-        let (with_keyring, bad) = logins(&dir, || Some(b"keyring".to_vec())).unwrap();
+        let mut notes = Vec::new();
+        // The right key is not the first candidate: every item is tried.
+        let (with_keyring, bad) = logins(&dir, || Ok(vec![b"other".to_vec(), b"keyring".to_vec()]), &mut notes).unwrap();
         assert_eq!((with_keyring.len(), bad), (2, 0));
         assert_eq!(with_keyring[1].password, "two");
-        let (without, bad) = logins(&dir, || None).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let (without, bad) = logins(&dir, || Err(keyring::Error::Locked("dismissed".into())), &mut notes).unwrap();
         assert_eq!((without.len(), bad), (1, 1));
+        assert!(notes[0].contains("1 passwords") && notes[0].contains("locked"), "{notes:?}");
+        notes.clear();
+        logins(&dir, || Ok(vec![b"other".to_vec()]), &mut notes).unwrap();
+        assert!(notes[0].contains("none of its 1 matching items"), "{notes:?}");
+        notes.clear();
+        logins(&dir, || Err(keyring::Error::NoItem), &mut notes).unwrap();
+        assert!(notes[0].contains("kwallet"), "{notes:?}");
+    }
+
+    /// A profile folder the importer accepts.
+    fn make_profile(root: &Path) {
+        std::fs::create_dir_all(root.join("Default")).unwrap();
+        std::fs::write(root.join("Default/Preferences"), "{}").unwrap();
+        std::fs::write(root.join("Default/Bookmarks"), "{}").unwrap();
+    }
+
+    #[test]
+    fn every_channel_and_flatpak_is_found_with_its_keyring_name() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config");
+        let expected = [
+            (".config/google-chrome-unstable", "Chrome Dev", "chrome"),
+            (".config/BraveSoftware/Brave-Browser-Beta", "Brave Beta", "brave"),
+            (".config/BraveSoftware/Brave-Browser-Nightly", "Brave Nightly", "brave"),
+            (".config/microsoft-edge-beta", "Microsoft Edge Beta", "chromium"),
+            (".config/microsoft-edge-dev", "Microsoft Edge Dev", "chromium"),
+            (".var/app/com.google.ChromeDev/config/google-chrome-unstable", "Chrome Dev (Flatpak)", "chrome"),
+            (".var/app/io.github.ungoogled_software.ungoogled_chromium/config/chromium", "ungoogled-chromium (Flatpak)", "chromium"),
+            (".var/app/com.microsoft.Edge/config/microsoft-edge", "Microsoft Edge (Flatpak)", "chromium"),
+            (".var/app/com.vivaldi.Vivaldi/config/vivaldi", "Vivaldi (Flatpak)", "chrome"),
+            (".var/app/com.opera.Opera/config/opera", "Opera (Flatpak)", "chromium"),
+        ];
+        for (path, ..) in expected {
+            make_profile(&home.path().join(path));
+        }
+        let found = detect(home.path(), &config);
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (_, browser, keyring) in expected {
+            let source = found.iter().find(|s| s.browser == browser).unwrap_or_else(|| panic!("{browser} not found"));
+            assert_eq!(source.keyring, keyring, "{browser}");
+        }
+    }
+
+    #[test]
+    fn native_browsers_follow_the_config_folder_but_flatpaks_stay_in_home() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        make_profile(&home.path().join(".config/chromium"));
+        make_profile(&elsewhere.path().join("BraveSoftware/Brave-Browser-Nightly"));
+        make_profile(&home.path().join(".var/app/com.opera.Opera/config/opera"));
+        let names: Vec<_> = detect(home.path(), elsewhere.path()).into_iter().map(|s| s.browser).collect();
+        assert_eq!(names, ["Brave Nightly", "Opera (Flatpak)"], "~/.config is not read once XDG_CONFIG_HOME points elsewhere");
     }
 
     #[test]

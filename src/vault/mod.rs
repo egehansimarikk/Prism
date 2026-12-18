@@ -290,44 +290,117 @@ pub mod keyring {
     use secret_service::blocking::{Collection, SecretService};
     use std::time::Duration;
 
+    /// Why the keyring could not be used; the text is meant for the user.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Error {
+        /// No Secret Service answers on the session bus (or there is no bus).
+        NoBus(String),
+        /// The keyring is locked and was not unlocked, or access was denied.
+        Locked(String),
+        /// Nothing is stored with the given attributes.
+        NoItem,
+        /// The keyring did not answer in time.
+        Timeout,
+        /// Anything else the service reported.
+        Other(String),
+    }
+
+    impl std::fmt::Display for Error {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Error::NoBus(why) => write!(f, "no keyring service is reachable ({why})"),
+                Error::Locked(why) => write!(f, "the keyring is locked or access was denied ({why})"),
+                Error::NoItem => f.write_str("no matching item was found in the keyring"),
+                Error::Timeout => f.write_str("the keyring did not answer in time"),
+                Error::Other(why) => write!(f, "the keyring failed ({why})"),
+            }
+        }
+    }
+
+    impl std::error::Error for Error {}
+
+    type Result<T> = std::result::Result<T, Error>;
+
+    fn classify(err: secret_service::Error) -> Error {
+        use secret_service::Error as E;
+        let why = err.to_string();
+        match err {
+            E::Locked | E::Prompt | E::PromptDisconnected => Error::Locked(why),
+            E::Unavailable => Error::NoBus(why),
+            E::NoResult => Error::NoItem,
+            _ => Error::Other(why),
+        }
+    }
+
     fn attributes(profile: &str) -> HashMap<String, String> {
         HashMap::from([("application".into(), "prism-browser".into()), ("profile".into(), profile.into())])
     }
 
     fn run<T: Send + 'static>(f: impl FnOnce(&Collection) -> Result<T> + Send + 'static) -> Result<T> {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new().name("prism-keyring".into()).spawn(move || {
-            let result = (|| {
-                let service = SecretService::connect(EncryptionType::Dh)?;
-                let collection = service.get_default_collection()?;
-                if collection.is_locked()? {
-                    collection.unlock()?;
-                }
-                f(&collection)
-            })();
-            let _ = tx.send(result);
-        })?;
+        std::thread::Builder::new()
+            .name("prism-keyring".into())
+            .spawn(move || {
+                let result = (|| {
+                    let service = SecretService::connect(EncryptionType::Dh).map_err(|e| match classify(e) {
+                        Error::Other(why) => Error::NoBus(why),
+                        other => other,
+                    })?;
+                    let collection = service.get_default_collection().map_err(|e| match classify(e) {
+                        Error::NoItem => Error::Other("there is no default keyring collection".into()),
+                        other => other,
+                    })?;
+                    if collection.is_locked().map_err(classify)? {
+                        // Whatever stops the unlock (dismissed prompt, denied, bus error) leaves it locked.
+                        collection.unlock().map_err(|e| Error::Locked(e.to_string()))?;
+                    }
+                    f(&collection)
+                })();
+                let _ = tx.send(result);
+            })
+            .map_err(|e| Error::Other(format!("cannot start the keyring thread: {e}")))?;
         // Long enough to type a keyring password.
-        rx.recv_timeout(Duration::from_secs(120)).map_err(|_| anyhow!("the keyring did not answer"))?
+        rx.recv_timeout(Duration::from_secs(120)).map_err(|_| Error::Timeout)?
     }
 
     fn borrowed(map: &HashMap<String, String>) -> HashMap<&str, &str> {
         map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
     }
 
+    /// The secret of this profile's vault key, if there is one.
     pub fn get(profile: &str) -> Result<Option<Vec<u8>>> {
-        find(attributes(profile))
+        match find(attributes(profile)) {
+            Ok(secrets) => Ok(secrets.into_iter().next()),
+            Err(Error::NoItem) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
-    /// The first secret stored with these attributes (also used by the importer).
-    pub fn find(attributes: HashMap<String, String>) -> Result<Option<Vec<u8>>> {
-        run(move |c| Ok(c.search_items(borrowed(&attributes))?.first().map(|i| i.get_secret()).transpose()?))
+    /// The secrets of every item stored with these attributes (also used by
+    /// the importer, where several browsers can share one `application`).
+    /// [`Error::NoItem`] when there are none; items that cannot be read are
+    /// skipped unless that leaves nothing.
+    pub fn find(attributes: HashMap<String, String>) -> Result<Vec<Vec<u8>>> {
+        run(move |c| {
+            let (mut secrets, mut failure) = (Vec::new(), None);
+            for item in c.search_items(borrowed(&attributes)).map_err(classify)? {
+                match item.get_secret() {
+                    Ok(secret) => secrets.push(secret),
+                    Err(err) => failure = Some(classify(err)),
+                }
+            }
+            match (secrets.is_empty(), failure) {
+                (false, _) => Ok(secrets),
+                (true, Some(err)) => Err(err),
+                (true, None) => Err(Error::NoItem),
+            }
+        })
     }
 
     pub fn set(profile: &str, key: &[u8]) -> Result<()> {
         let (attributes, key) = (attributes(profile), key.to_vec());
         run(move |c| {
-            c.create_item("Prism password vault", borrowed(&attributes), &key, true, "application/octet-stream")?;
+            c.create_item("Prism password vault", borrowed(&attributes), &key, true, "application/octet-stream").map_err(classify)?;
             Ok(())
         })
     }
@@ -335,8 +408,8 @@ pub mod keyring {
     pub fn delete(profile: &str) -> Result<()> {
         let attributes = attributes(profile);
         run(move |c| {
-            for item in c.search_items(borrowed(&attributes))? {
-                item.delete()?;
+            for item in c.search_items(borrowed(&attributes)).map_err(classify)? {
+                item.delete().map_err(classify)?;
             }
             Ok(())
         })

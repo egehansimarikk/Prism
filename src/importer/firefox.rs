@@ -19,11 +19,22 @@ use super::{Family, Harvest, Page, Source, Visit, Wanted, part, snapshot};
 use crate::storage::db::BOOKMARKS_BAR;
 use crate::vault::Login;
 
-const ROOTS: [(&str, &str); 4] = [
+const ROOTS: [(&str, &str); 13] = [
     (".mozilla/firefox", "Firefox"),
     (".config/mozilla/firefox", "Firefox"),
     (".var/app/org.mozilla.firefox/.mozilla/firefox", "Firefox (Flatpak)"),
+    // Newer Firefox follows the XDG layout, inside the sandbox too.
+    (".var/app/org.mozilla.firefox/config/mozilla/firefox", "Firefox (Flatpak)"),
     ("snap/firefox/common/.mozilla/firefox", "Firefox (Snap)"),
+    // Forks keep a `profiles.ini` of their own in a folder of their own.
+    (".librewolf", "LibreWolf"),
+    (".var/app/io.gitlab.librewolf-community/.librewolf", "LibreWolf (Flatpak)"),
+    (".waterfox", "Waterfox"),
+    (".var/app/net.waterfox.waterfox/.waterfox", "Waterfox (Flatpak)"),
+    (".zen", "Zen Browser"),
+    (".var/app/app.zen_browser.zen/.zen", "Zen Browser (Flatpak)"),
+    (".floorp", "Floorp"),
+    (".var/app/one.ablaze.floorp/.floorp", "Floorp (Flatpak)"),
 ];
 
 pub fn detect(home: &Path) -> Vec<Source> {
@@ -68,7 +79,8 @@ pub fn read(profile: &Path, wanted: Wanted) -> Harvest {
     let mut harvest = Harvest::default();
     let notes = &mut harvest.notes;
     if wanted.bookmarks || wanted.history {
-        let (bookmarks, history) = part(notes, "Bookmarks and history", places(profile));
+        let result = places(profile, notes);
+        let (bookmarks, history) = part(notes, "Bookmarks and history", result);
         if wanted.bookmarks {
             harvest.bookmarks = bookmarks;
         }
@@ -77,7 +89,8 @@ pub fn read(profile: &Path, wanted: Wanted) -> Harvest {
         }
     }
     if wanted.passwords && profile.join("logins.json").exists() {
-        (harvest.logins, harvest.unreadable) = part(notes, "Passwords", logins(profile));
+        let result = logins(profile, notes);
+        (harvest.logins, harvest.unreadable) = part(notes, "Passwords", result);
     }
     if wanted.tabs {
         harvest.tabs = open_tabs(profile).unwrap_or_default();
@@ -85,8 +98,8 @@ pub fn read(profile: &Path, wanted: Wanted) -> Harvest {
     harvest
 }
 
-fn places(profile: &Path) -> Result<(Vec<Page>, Vec<Visit>)> {
-    let db = snapshot(&profile.join("places.sqlite"))?;
+fn places(profile: &Path, notes: &mut Vec<String>) -> Result<(Vec<Page>, Vec<Visit>)> {
+    let db = snapshot(&profile.join("places.sqlite"), notes)?;
     let mut stmt = db.conn.prepare(
         "SELECT p.url, COALESCE(p.title, ''), p.visit_count, p.last_visit_date / 1000000
          FROM moz_places p WHERE p.visit_count > 0 AND p.hidden = 0 AND p.last_visit_date IS NOT NULL",
@@ -154,11 +167,22 @@ const OID_PBES2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]
 const OID_AES256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
 const OID_3DES_CBC: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x03, 0x07];
 
+/// Decryption ran but the padding did not fit, which is what a wrong key (a
+/// primary password that is not empty) looks like.
+#[derive(Debug)]
+struct WrongKey;
+impl std::fmt::Display for WrongKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("wrong key")
+    }
+}
+impl std::error::Error for WrongKey {}
+
 pub(super) fn aes256_cbc(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
         .map_err(|_| anyhow::anyhow!("bad key size"))?
         .decrypt_padded_vec_mut::<Pkcs7>(data)
-        .map_err(|_| anyhow::anyhow!("wrong key"))
+        .map_err(|_| anyhow::Error::new(WrongKey))
 }
 
 fn triple_des_cbc(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
@@ -197,13 +221,19 @@ fn unwrap_pbes2(blob: &[u8], global_salt: &[u8], password: &[u8]) -> Result<Vec<
 }
 
 /// The key that protects `logins.json`.
-fn login_keys(profile: &Path) -> Result<Vec<Vec<u8>>> {
-    let db = snapshot(&profile.join("key4.db"))?;
-    let (salt, check): (Vec<u8>, Vec<u8>) =
-        db.conn.query_row("SELECT item1, item2 FROM metadata WHERE id = 'password'", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+fn login_keys(profile: &Path, notes: &mut Vec<String>) -> Result<Vec<Vec<u8>>> {
+    let db = snapshot(&profile.join("key4.db"), notes)?;
+    let (salt, check): (Vec<u8>, Vec<u8>) = db
+        .conn
+        .query_row("SELECT item1, item2 FROM metadata WHERE id = 'password'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .context("key4.db has no password check entry")?;
+    // Only a key that does not fit means a primary password; a format this
+    // code does not know is a different problem and keeps its own message.
     match unwrap_pbes2(&check, &salt, b"") {
         Ok(text) if text == b"password-check" => {}
-        _ => bail!("the profile has a primary password"),
+        Ok(_) => bail!("the profile has a primary password"),
+        Err(err) if err.is::<WrongKey>() => bail!("the profile has a primary password"),
+        Err(err) => return Err(err.context("key4.db is in a format Prism cannot read")),
     }
     let mut stmt = db.conn.prepare("SELECT a11 FROM nssPrivate WHERE a11 IS NOT NULL")?;
     let wrapped: Vec<Vec<u8>> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -230,14 +260,14 @@ fn decrypt_field(keys: &[Vec<u8>], field: &str) -> Result<String> {
     bail!("cannot decrypt")
 }
 
-fn logins(profile: &Path) -> Result<(Vec<Login>, usize)> {
+fn logins(profile: &Path, notes: &mut Vec<String>) -> Result<(Vec<Login>, usize)> {
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(profile.join("logins.json"))?)?;
     let entries = json["logins"].as_array().cloned().unwrap_or_default();
     let entries: Vec<_> = entries.iter().filter(|e| e["hostname"].as_str().is_some_and(|h| h.starts_with("http"))).collect();
     if entries.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let keys = login_keys(profile)?;
+    let keys = login_keys(profile, notes)?;
     let mut out = Vec::new();
     for entry in &entries {
         let field = |name: &str| decrypt_field(&keys, entry[name].as_str().unwrap_or_default());
@@ -409,6 +439,64 @@ mod tests {
         assert_eq!(h.unreadable, 1);
         assert_eq!(h.tabs, ["https://a.test/x"]);
         assert!(h.notes.is_empty(), "{:?}", h.notes);
+    }
+
+    #[test]
+    fn a_primary_password_and_an_unknown_format_are_told_apart() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = fake_profile(home.path());
+        let key4 = || rusqlite::Connection::open(dir.join("key4.db")).unwrap();
+        // A different global salt gives a key that does not fit: what a primary password does.
+        key4().execute("UPDATE metadata SET item1 = x'0102'", []).unwrap();
+        let h = read(&dir, Wanted::default());
+        assert!(h.logins.is_empty());
+        assert!(h.notes.iter().any(|n| n.contains("primary password")), "{:?}", h.notes);
+        // A check value that is not NSS data at all is not blamed on a password.
+        key4().execute("UPDATE metadata SET item2 = x'00'", []).unwrap();
+        let h = read(&dir, Wanted::default());
+        assert!(h.notes.iter().all(|n| !n.contains("primary password")), "{:?}", h.notes);
+        assert!(h.notes.iter().any(|n| n.contains("format")), "{:?}", h.notes);
+        // key4.db missing: the file is named.
+        std::fs::remove_file(dir.join("key4.db")).unwrap();
+        let h = read(&dir, Wanted::default());
+        assert!(h.notes.iter().any(|n| n.contains("key4.db")), "{:?}", h.notes);
+    }
+
+    #[test]
+    fn forks_with_their_own_profiles_ini_are_found() {
+        let home = tempfile::tempdir().unwrap();
+        let forks = [
+            (".librewolf", "LibreWolf"),
+            (".var/app/io.gitlab.librewolf-community/.librewolf", "LibreWolf (Flatpak)"),
+            (".waterfox", "Waterfox"),
+            (".var/app/net.waterfox.waterfox/.waterfox", "Waterfox (Flatpak)"),
+            (".zen", "Zen Browser"),
+            (".var/app/app.zen_browser.zen/.zen", "Zen Browser (Flatpak)"),
+            (".floorp", "Floorp"),
+            (".var/app/one.ablaze.floorp/.floorp", "Floorp (Flatpak)"),
+        ];
+        for (root, _) in forks {
+            let root = home.path().join(root);
+            std::fs::create_dir_all(root.join("x.default")).unwrap();
+            std::fs::write(root.join("profiles.ini"), "[Profile0]\nName=default\nIsRelative=1\nPath=x.default\n").unwrap();
+            std::fs::write(root.join("x.default/places.sqlite"), "").unwrap();
+        }
+        let found = detect(home.path());
+        assert_eq!(found.len(), forks.len(), "{found:?}");
+        for (_, label) in forks {
+            assert!(found.iter().any(|s| s.browser == label && s.family == Family::Firefox), "{label} not found");
+        }
+    }
+
+    #[test]
+    fn the_flatpak_xdg_layout_is_found() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".var/app/org.mozilla.firefox/config/mozilla/firefox");
+        std::fs::create_dir_all(root.join("x.default")).unwrap();
+        std::fs::write(root.join("profiles.ini"), "[Profile0]\nName=default\nIsRelative=1\nPath=x.default\n").unwrap();
+        std::fs::write(root.join("x.default/places.sqlite"), "").unwrap();
+        let found = detect(home.path());
+        assert_eq!((found.len(), found[0].browser.as_str()), (1, "Firefox (Flatpak)"));
     }
 
     #[test]
