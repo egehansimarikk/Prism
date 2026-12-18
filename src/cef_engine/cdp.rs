@@ -40,6 +40,8 @@ pub struct Channel {
     context: AtomicI64,
     /// Origin of each of the pages' own JavaScript contexts, as Chromium reports it.
     origins: Mutex<HashMap<i64, String>>,
+    /// Id of the page's top frame, to tell its first paint from a sub-frame's.
+    main_frame: Mutex<String>,
 }
 
 impl Channel {
@@ -109,6 +111,10 @@ fn set_up(view: &View, session: Option<String>, ready: impl FnOnce() + Send + 's
     // commands are queued onto the UI thread by `call`, which keeps it from crashing.
     call(view, session.clone(), "Runtime.enable", json!({}), |_| {});
     call(view, session.clone(), "Page.enable", json!({}), |_| {});
+    if session.is_none() {
+        // `firstPaint` ends the wait of `Surface::hold`.
+        call(view, None, "Page.setLifecycleEventsEnabled", json!({ "enabled": true }), |_| {});
+    }
     call(view, session.clone(), "Runtime.addBinding", json!({ "name": BINDING, "executionContextName": WORLD }), |_| {});
     call(
         view,
@@ -152,15 +158,20 @@ pub fn set_dark(dark: bool) {
     DARK.store(dark, Ordering::Relaxed);
 }
 
-fn set_color_scheme(view: &View, session: Option<String>) {
+fn color_scheme_params() -> Value {
     let value = if DARK.load(Ordering::Relaxed) { "dark" } else { "light" };
-    call(
-        view,
-        session,
-        "Emulation.setEmulatedMedia",
-        json!({ "features": [{ "name": "prefers-color-scheme", "value": value }] }),
-        |_| {},
-    );
+    json!({ "features": [{ "name": "prefers-color-scheme", "value": value }] })
+}
+
+fn set_color_scheme(view: &View, session: Option<String>) {
+    call(view, session, "Emulation.setEmulatedMedia", color_scheme_params(), |_| {});
+}
+
+/// Tell the page again what `prefers-color-scheme` answers; `done` runs once it has taken it. A
+/// page that comes back from the back/forward cache loses the emulation for its first frame, and
+/// Chromium puts it back only afterwards, so this makes sure no later frame is in the wrong scheme.
+pub fn reapply_color_scheme(view: &View, done: impl FnOnce() + Send + 'static) {
+    call(view, None, "Emulation.setEmulatedMedia", color_scheme_params(), move |_| done());
 }
 
 pub fn refresh_color_scheme(view: &View) {
@@ -301,6 +312,21 @@ fn received(view: &View, mut message: Value) {
         Some("Runtime.executionContextsCleared") if session.is_none() => {
             lock(&view.cdp.origins).clear();
             crate::hid::bridge::context_gone(view.id, None);
+        }
+        Some("Page.frameNavigated") if session.is_none() => {
+            let frame = &params["frame"];
+            if frame["parentId"].is_null()
+                && let Some(id) = frame["id"].as_str()
+            {
+                *lock(&view.cdp.main_frame) = id.to_string();
+            }
+        }
+        Some("Page.lifecycleEvent") if session.is_none() => {
+            let top = lock(&view.cdp.main_frame).clone();
+            let mine = top.is_empty() || params["frameId"].as_str() == Some(top.as_str());
+            if mine && matches!(params["name"].as_str(), Some("firstPaint" | "firstContentfulPaint")) {
+                view.release_frame();
+            }
         }
         Some("Inspector.targetCrashed") => emit(EngineEvent::Crashed { view: view.id }),
         _ => {}

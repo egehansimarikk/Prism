@@ -220,6 +220,15 @@ struct State {
     slots: [Slot; RING],
     next: usize,
     frame: Option<Frame>,
+    /// A navigation has just committed. Until the page paints, Chromium may send a blank white
+    /// frame (its base colour); such frames wait in `pending` and `frame` stays as it is.
+    holding: bool,
+    /// The hold keeps back every frame, not just blank ones, until [`Surface::flush`]: the page was
+    /// restored from the back/forward cache and may paint once in the wrong colour scheme.
+    settling: bool,
+    /// Which navigation `holding` belongs to, so a late timer cannot end the next one's hold.
+    epoch: u64,
+    pending: Option<Frame>,
 }
 
 #[derive(Default, Clone)]
@@ -276,7 +285,40 @@ unsafe fn prepare(gl: &glow::Context, slot: &mut Slot, width: i32, height: i32, 
     }
 }
 
+/// Where a frame is sampled to tell Chromium's blank placeholder from a page: the middle and
+/// four points near the corners.
+fn sample_points(width: i32, height: i32) -> [(i32, i32); 5] {
+    let (x, y) = ((width - 3).max(0), (height - 3).max(0));
+    [(width / 2, height / 2), (2.min(x), 2.min(y)), (x, 2.min(y)), (2.min(x), y), (x, y)]
+}
+
+/// Opaque white at every sample point: the base colour Chromium fills a view with before its page
+/// has painted (a page that is white all over looks the same, so this only says "may be blank").
+fn is_blank(pixels: &[u8], width: i32, height: i32) -> bool {
+    sample_points(width, height).iter().all(|&(x, y)| {
+        let at = (y as usize * width as usize + x as usize) * 4;
+        pixels.get(at..at + 4) == Some(&[0xff; 4][..])
+    })
+}
+
 impl State {
+    /// `frame` is the newest one: show it, or, while a navigation is waiting for its page to
+    /// paint, keep a blank one back so that the previous page stays on screen. A settling hold
+    /// keeps back whatever arrives.
+    fn present(&mut self, frame: Frame, blank: bool) {
+        if self.holding && (blank || self.settling) {
+            if matches!(frame, Frame::Texture { .. }) {
+                // The slot was just published; the held frame is written again by the next one.
+                self.next = (self.next + RING - 1) % RING;
+            }
+            self.pending = Some(frame);
+        } else {
+            self.holding = false;
+            self.pending = None;
+            self.frame = Some(frame);
+        }
+    }
+
     /// Hand the textures back to the context they belong to.
     fn release(&mut self) {
         if let Some(gl) = self.owner.take()
@@ -286,6 +328,7 @@ impl State {
         }
         self.slots = Default::default();
         self.next = 0;
+        self.pending = None;
     }
 
     /// The context to draw with now.
@@ -313,6 +356,8 @@ impl Surface {
         {
             state.release();
             state.frame = None;
+            state.holding = false;
+            state.settling = false;
             state.window = window;
         }
     }
@@ -325,7 +370,51 @@ impl Surface {
     pub fn clear(&self) {
         if let Ok(mut state) = self.0.lock() {
             state.frame = None;
+            state.holding = false;
+            state.settling = false;
+            state.pending = None;
         }
+    }
+
+    /// A navigation committed. Until the new page paints, a blank frame does not replace what is
+    /// on screen (Chromium sends one in its base colour, white, which flashes in front of a dark
+    /// page). With `settle`, no frame does until [`Surface::flush`]: the page came back from the
+    /// back/forward cache, and its first frame can be the page in the wrong colour scheme, which
+    /// no pixel test tells from a page that really looks like that. Returns the number to give
+    /// [`Surface::flush`] when waiting must end by itself.
+    pub fn hold(&self, settle: bool) -> u64 {
+        let Ok(mut state) = self.0.lock() else { return 0 };
+        state.holding = true;
+        state.settling = settle;
+        state.pending = None;
+        state.epoch += 1;
+        state.epoch
+    }
+
+    /// Stop holding and show the newest frame that was kept back. With `epoch`, only if it is
+    /// still the navigation that asked. True if the picture changed.
+    pub fn flush(&self, epoch: Option<u64>) -> bool {
+        let Ok(mut state) = self.0.lock() else { return false };
+        if epoch.is_some_and(|e| e != state.epoch) {
+            return false;
+        }
+        state.holding = false;
+        state.settling = false;
+        let Some(frame) = state.pending.take() else { return false };
+        if matches!(frame, Frame::Texture { .. }) {
+            state.next = (state.next + 1) % RING;
+        }
+        state.frame = Some(frame);
+        true
+    }
+
+    /// The page has painted. Ends a plain hold like [`Surface::flush`]; a settling hold goes on, as
+    /// a first paint says nothing about which colour scheme it was in.
+    pub fn release(&self) -> bool {
+        if self.0.lock().is_ok_and(|state| state.settling) {
+            return false;
+        }
+        self.flush(None)
     }
 
     /// Software frame: `pixels` is premultiplied BGRA, `width`×`height`.
@@ -335,15 +424,17 @@ impl Surface {
         }
         let Ok(mut state) = self.0.lock() else { return };
         let state = &mut *state;
+        let blank = state.holding && is_blank(pixels, width, height);
         let uploaded =
             state.context().and_then(|gl| gl.with_current(|gl| unsafe { upload(gl, state, pixels, width, height, dirty) }).flatten());
-        state.frame = Some(uploaded.unwrap_or_else(|| {
+        let frame = uploaded.unwrap_or_else(|| {
             let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
             for (out, bgra) in buffer.make_mut_slice().iter_mut().zip(pixels.as_chunks::<4>().0) {
                 *out = Rgba8Pixel { r: bgra[2], g: bgra[1], b: bgra[0], a: bgra[3] };
             }
             Frame::Pixels(buffer)
-        }));
+        });
+        state.present(frame, blank);
     }
 
     /// Hardware frame. False if the dmabuf cannot be used on this system.
@@ -357,6 +448,7 @@ impl Surface {
         if width <= 0 || height <= 0 {
             return true;
         }
+        let mut blank = false;
         let frame = shared.with_current(|gl| unsafe {
             let image = shared.import(info)?;
             let source = gl.create_texture().ok();
@@ -368,6 +460,15 @@ impl Surface {
                 gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(source), 0);
                 let complete = gl.check_framebuffer_status(glow::READ_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
                 let frame = if complete {
+                    // Looked at before the copy, while the dmabuf is still the read framebuffer.
+                    blank = state.holding && {
+                        let (x, y) = (info.extra.visible_rect.x, info.extra.visible_rect.y);
+                        sample_points(width, height).iter().all(|&(sx, sy)| {
+                            let mut pixel = [0u8; 4];
+                            gl.read_pixels(x + sx, y + sy, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixel)));
+                            pixel == [0xff; 4]
+                        })
+                    };
                     let index = state.next;
                     prepare(gl, &mut state.slots[index], width, height, false).map(|_| {
                         let (x, y) = (info.extra.visible_rect.x, info.extra.visible_rect.y);
@@ -391,7 +492,7 @@ impl Surface {
         });
         match frame.flatten() {
             Some(frame) => {
-                state.frame = Some(frame);
+                state.present(frame, blank);
                 true
             }
             None => false,
@@ -471,5 +572,118 @@ mod tests {
         assert_eq!((p.as_slice()[0].r, p.as_slice()[0].g, p.as_slice()[0].b), (3, 2, 1));
         surface.clear();
         assert!(surface.frame().is_none());
+    }
+
+    fn solid(value: u8) -> Vec<u8> {
+        vec![value; 10 * 10 * 4]
+    }
+
+    fn first_pixel(surface: &Surface) -> Option<u8> {
+        match surface.frame()? {
+            Frame::Pixels(p) => Some(p.as_slice()[0].r),
+            Frame::Texture { .. } => None,
+        }
+    }
+
+    #[test]
+    fn a_blank_frame_does_not_replace_the_page_while_a_navigation_waits() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let epoch = surface.hold(false);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18), "the previous frame stays");
+        // The new page's own frame ends the wait at once, however it looks.
+        surface.paint(&solid(0x20), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x20));
+        assert!(!surface.flush(Some(epoch)), "nothing was kept back");
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0xff), "a white page is shown once the wait is over");
+    }
+
+    #[test]
+    fn a_white_page_is_shown_once_it_has_painted() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        surface.hold(false);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.flush(None), "first paint publishes what was kept back");
+        assert_eq!(first_pixel(&surface), Some(0xff));
+    }
+
+    #[test]
+    fn the_timer_of_an_earlier_navigation_does_not_end_the_current_wait() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let earlier = surface.hold(false);
+        let current = surface.hold(false);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert!(!surface.flush(Some(earlier)));
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.flush(Some(current)));
+        assert_eq!(first_pixel(&surface), Some(0xff));
+    }
+
+    #[test]
+    fn a_page_without_a_frame_yet_shows_nothing_rather_than_a_blank_one() {
+        let surface = Surface::default();
+        surface.hold(false);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert!(surface.frame().is_none(), "the window's own background shows through");
+        assert!(surface.flush(None));
+        assert_eq!(first_pixel(&surface), Some(0xff));
+    }
+
+    #[test]
+    fn a_restored_page_is_kept_back_whatever_it_looks_like_until_it_settles() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let epoch = surface.hold(true);
+        // The page in the wrong colour scheme: light, but not the blank white of a placeholder.
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18), "the previous frame stays");
+        // The right one follows; it does not end the wait either, the newest is kept.
+        surface.paint(&solid(0x0d), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.flush(Some(epoch)));
+        assert_eq!(first_pixel(&surface), Some(0x0d), "the newest frame is shown, not the first");
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0xf6), "the wait is over");
+    }
+
+    #[test]
+    fn a_first_paint_does_not_end_a_settling_hold_but_ends_a_plain_one() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        surface.hold(true);
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert!(!surface.release(), "first paint says nothing about the colour scheme");
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        surface.hold(false);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert!(surface.release());
+        assert_eq!(first_pixel(&surface), Some(0xff));
+    }
+
+    #[test]
+    fn the_timer_of_an_earlier_navigation_does_not_end_a_settling_hold() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let earlier = surface.hold(false);
+        let current = surface.hold(true);
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert!(!surface.flush(Some(earlier)));
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.flush(Some(current)));
+        assert_eq!(first_pixel(&surface), Some(0xf6));
+    }
+
+    #[test]
+    fn a_plain_hold_still_shows_a_page_that_is_not_blank_at_once() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        surface.hold(false);
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0xf6), "normal navigations are not slowed down");
     }
 }

@@ -4,6 +4,21 @@ Each release's section is published as the notes of its GitHub Release by
 `.github/workflows/release.yml`, which looks for the heading `## [<version>]`
 of the pushed tag. Add the section before tagging.
 
+## [0.1.4] - 2026-12-18
+
+### Added
+
+- **Colours that follow your accent.** Picking an accent colour now tints the whole interface, not just the buttons and toggles. The tab strip, toolbar, address bar, bookmarks bar, page background, menus and the `prism://` pages (settings cards, sidebar, dropdowns, outlines) take surfaces, text and outline colours from the same hue, in light and dark, in Material You 3's tones. The tint is kept calm for vivid seeds, and a grey seed gives grey surfaces.
+
+### Changed
+
+- **Full-page screenshots scroll and stitch.** Capturing the whole page now scrolls it one screen at a time, takes a picture at each stop and joins them, so pages that lay out at the window's height, scroll inside a container or load as you scroll are captured in full. Sticky bars appear once, in their place; fixed ones are hidden after the first picture, and everything is put back afterwards. Pages that keep growing stop at a limit.
+- **The install-as-app dialog opens at once.** It shows the page's name and icon straight away with a spinner, while the manifest and the icon links are asked for at the same time and a few icon candidates are fetched in parallel, the best one winning. A finished offer is kept for a while, so reopening the dialog is instant. Leaving or closing the page cancels the lookup, anything you typed in the meantime is kept, and **Install** waits until the icon is in.
+
+### Fixed
+
+- **White flash when going Back to a dark page.** A page that came back from the back/forward cache painted once in the browser's own light colour scheme before Prism's dark scheme applied again, and that frame was shown. Prism now sends the colour scheme again when a page is reached by Back or Forward and keeps the frames back for a moment (about 30 ms) until it has taken it. Other navigations are not delayed.
+
 ## [0.1.3] - 2026-12-18
 
 ### Added

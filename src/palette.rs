@@ -21,6 +21,87 @@ pub struct Accent {
     pub on_secondary_container: Color,
 }
 
+/// The neutral roles for one colour mode: the surfaces and the text and
+/// outlines drawn on them, tinted with the seed's hue like Material's neutral
+/// and neutral-variant palettes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surfaces {
+    pub surface: Color,
+    pub surface_dim: Color,
+    pub surface_container_lowest: Color,
+    pub surface_container_low: Color,
+    pub surface_container: Color,
+    pub surface_container_high: Color,
+    pub surface_container_highest: Color,
+    pub on_surface: Color,
+    pub on_surface_variant: Color,
+    pub outline: Color,
+    pub outline_variant: Color,
+}
+
+impl Surfaces {
+    /// `(css variable, colour)` pairs for the `prism://` pages, which name
+    /// their roles `--bg`, `--card` and so on.
+    pub fn page_vars(&self, light: bool) -> [(&'static str, Color); 7] {
+        [
+            ("bg", self.surface),
+            ("card", if light { self.surface_container_low } else { self.surface_container }),
+            ("card-hi", self.surface_container_high),
+            ("fg", self.on_surface),
+            ("muted", self.on_surface_variant),
+            ("outline", self.outline),
+            ("line", self.outline_variant),
+        ]
+    }
+}
+
+/// Light- and dark-mode neutral roles for a seed such as `#0061A4`.
+///
+/// Material tints its neutrals with a little of the seed's chroma (about a
+/// tenth of the accent's); a grey seed therefore gives grey surfaces. The
+/// tones are Material 3's: surface 98/6, containers 96..90 / 10..22, and so on.
+pub fn surfaces_from_seed(hex: &str) -> (Surfaces, Surfaces) {
+    let (r, g, b) = parse_hex_color(hex).unwrap_or((0x67, 0x50, 0xA4));
+    let (hue, chroma) = hue_chroma(r, g, b);
+    let neutral = (chroma.min(0.55) * NEUTRAL_TINT).min(MAX_NEUTRAL_CHROMA);
+    let variant = neutral * 1.6;
+    let n = |t: f32| tone_color(hue, neutral, t);
+    let v = |t: f32| tone_color(hue, variant, t);
+    let light = Surfaces {
+        surface: n(98.0),
+        surface_dim: n(87.0),
+        surface_container_lowest: n(100.0),
+        surface_container_low: n(96.0),
+        surface_container: n(94.0),
+        surface_container_high: n(92.0),
+        surface_container_highest: n(90.0),
+        on_surface: n(10.0),
+        on_surface_variant: v(30.0),
+        outline: v(50.0),
+        outline_variant: v(80.0),
+    };
+    let dark = Surfaces {
+        surface: n(6.0),
+        surface_dim: n(6.0),
+        surface_container_lowest: n(4.0),
+        surface_container_low: n(10.0),
+        surface_container: n(12.0),
+        surface_container_high: n(17.0),
+        surface_container_highest: n(22.0),
+        on_surface: n(90.0),
+        on_surface_variant: v(80.0),
+        outline: v(60.0),
+        outline_variant: v(30.0),
+    };
+    (light, dark)
+}
+
+/// How much of the seed's chroma the neutrals keep. The stock purple lands
+/// near Material's baseline surfaces; vivid seeds stay well short of neon.
+const NEUTRAL_TINT: f32 = 0.14;
+/// Ceiling for the neutrals' chroma, so red and magenta seeds stay calm.
+const MAX_NEUTRAL_CHROMA: f32 = 0.06;
+
 /// Light- and dark-mode accent roles for a seed such as `#0061A4`.
 /// Invalid input falls back to the stock Material seed.
 pub fn from_seed(hex: &str) -> (Accent, Accent) {
@@ -137,6 +218,100 @@ mod tests {
         assert!(close(rgb(light.primary_container), (0xea, 0xdd, 0xff), 16));
         assert!(close(rgb(dark.primary), (0xd0, 0xbc, 0xff), 24), "{:?}", rgb(dark.primary));
         assert_eq!(rgb(light.on_primary), (255, 255, 255));
+    }
+
+    fn luma(c: Color) -> u32 {
+        c.red() as u32 + c.green() as u32 + c.blue() as u32
+    }
+
+    fn spread(c: Color) -> i32 {
+        let ch = [c.red() as i32, c.green() as i32, c.blue() as i32];
+        ch.iter().max().unwrap() - ch.iter().min().unwrap()
+    }
+
+    #[test]
+    fn stock_seed_surfaces_are_close_to_the_material_baseline() {
+        let (light, dark) = surfaces_from_seed("#6750A4");
+        assert!(close(rgb(light.surface), (0xfe, 0xf7, 0xff), 8), "{:?}", rgb(light.surface));
+        assert!(close(rgb(light.surface_container_high), (0xec, 0xe6, 0xf0), 10), "{:?}", rgb(light.surface_container_high));
+        assert!(close(rgb(dark.surface), (0x14, 0x12, 0x18), 8), "{:?}", rgb(dark.surface));
+        assert!(close(rgb(dark.surface_container_high), (0x2b, 0x29, 0x30), 10), "{:?}", rgb(dark.surface_container_high));
+        assert!(close(rgb(dark.on_surface), (0xe6, 0xe0, 0xe9), 12), "{:?}", rgb(dark.on_surface));
+    }
+
+    #[test]
+    fn surfaces_follow_the_seed_hue() {
+        // Blue seed: blue is the strongest channel in every dark surface.
+        let (_, dark) = surfaces_from_seed("#0061A4");
+        for c in [dark.surface, dark.surface_container, dark.surface_container_highest, dark.outline_variant] {
+            assert!(c.blue() > c.red() && c.blue() >= c.green(), "{:?}", rgb(c));
+        }
+        // Green seed: green leads in light surfaces.
+        let (light, _) = surfaces_from_seed("#006E1C");
+        for c in [light.surface_container, light.surface_container_highest, light.outline_variant] {
+            assert!(c.green() > c.red() && c.green() > c.blue(), "{:?}", rgb(c));
+        }
+        // Different seeds give visibly different chrome, not the same grey.
+        let (_, red) = surfaces_from_seed("#BA1A1A");
+        assert!(rgb(red.surface_container_high) != rgb(dark.surface_container_high));
+        assert!(red.surface_container_high.red() > red.surface_container_high.blue());
+    }
+
+    #[test]
+    fn tint_is_visible_but_never_garish() {
+        for seed in crate::config::ACCENT_SWATCHES {
+            let (light, dark) = surfaces_from_seed(seed);
+            for (mode, s) in [("light", light), ("dark", dark)] {
+                for c in [s.surface_container_low, s.surface_container, s.surface_container_high, s.surface_container_highest] {
+                    assert!(spread(c) >= 4, "{seed} {mode} too grey: {:?}", rgb(c));
+                    assert!(spread(c) <= 30, "{seed} {mode} too vivid: {:?}", rgb(c));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surfaces_step_in_tone_and_text_stays_readable() {
+        for seed in crate::config::ACCENT_SWATCHES {
+            let (light, dark) = surfaces_from_seed(seed);
+            assert!(luma(light.surface_container_lowest) >= luma(light.surface));
+            assert!(luma(light.surface) > luma(light.surface_container));
+            assert!(luma(light.surface_container) > luma(light.surface_container_high));
+            assert!(luma(light.surface_container_high) > luma(light.surface_container_highest));
+            assert!(luma(dark.surface_container_lowest) < luma(dark.surface));
+            assert!(luma(dark.surface) < luma(dark.surface_container));
+            assert!(luma(dark.surface_container) < luma(dark.surface_container_high));
+            assert!(luma(dark.surface_container_high) < luma(dark.surface_container_highest));
+            // Tone gaps (L*) that keep body text and secondary text readable.
+            for s in [light, dark] {
+                let gap = |a: Color, b: Color| (lstar_of(a) - lstar_of(b)).abs();
+                assert!(gap(s.on_surface, s.surface_container_highest) >= 60.0, "{seed}");
+                assert!(gap(s.on_surface_variant, s.surface_container_highest) >= 45.0, "{seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn page_vars_pick_the_card_tone_per_mode() {
+        let (light, dark) = surfaces_from_seed("#006A6A");
+        let get = |s: &Surfaces, is_light, name| s.page_vars(is_light).into_iter().find(|(n, _)| *n == name).unwrap().1;
+        assert_eq!(get(&light, true, "card"), light.surface_container_low);
+        assert_eq!(get(&dark, false, "card"), dark.surface_container);
+        assert_eq!(get(&dark, false, "bg"), dark.surface);
+        assert_eq!(get(&dark, false, "line"), dark.outline_variant);
+    }
+
+    #[test]
+    fn grey_and_invalid_seeds_give_neutral_or_stock_surfaces() {
+        let (light, dark) = surfaces_from_seed("#808080");
+        for c in [light.surface_container, dark.surface_container, dark.on_surface] {
+            assert!(spread(c) <= 1, "{:?}", rgb(c));
+        }
+        assert_eq!(surfaces_from_seed("nonsense"), surfaces_from_seed("#6750A4"));
+    }
+
+    fn lstar_of(c: Color) -> f32 {
+        lstar((c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0))
     }
 
     #[test]

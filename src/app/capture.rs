@@ -3,11 +3,14 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use anyhow::Context as _;
 use base64::Engine as _;
 use cef::*;
+use image::RgbaImage;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{App, notify_error, on_ui_thread};
+use super::{App, notify_error, on_ui_thread, stitch};
 use crate::cef_engine::{View, cdp};
 use crate::downloads::safe_name;
 use crate::services;
@@ -58,16 +61,112 @@ async fn call(view: &View, method: &str, params: Value) -> anyhow::Result<Value>
     rx.await?.map_err(anyhow::Error::msg)
 }
 
-async fn capture(view: &View, whole: bool) -> anyhow::Result<Vec<u8>> {
-    let mut params = json!({ "format": "png" });
-    if whole {
-        let metrics = call(view, "Page.getLayoutMetrics", json!({})).await?;
-        let size = |key: &str| metrics["cssContentSize"][key].as_f64().unwrap_or(0.0);
-        params["captureBeyondViewport"] = true.into();
-        params["clip"] = json!({ "x": 0, "y": 0, "width": size("width"), "height": size("height").min(MAX_SHOT), "scale": 1 });
+/// Where the scrolling container stands, in CSS pixels of the window (see `scroller.js`).
+#[derive(Deserialize)]
+struct Spot {
+    y: f64,
+    max: f64,
+    x: f64,
+    top: f64,
+    w: f64,
+    h: f64,
+    /// Width of the window, to tell how many pixels a CSS pixel is.
+    vw: f64,
+}
+
+/// Run one step of `scroller.js`.
+async fn scroller(view: &View, op: &str, top: f64) -> anyhow::Result<Option<Spot>> {
+    let params = json!({ "expression": format!("({})({op:?}, {top})", include_str!("scroller.js")), "awaitPromise": true, "returnByValue": true });
+    let reply = call(view, "Runtime.evaluate", params).await?;
+    if let Some(error) = reply.get("exceptionDetails") {
+        anyhow::bail!("the page could not be scrolled: {}", error["exception"]["description"].as_str().unwrap_or("script error"));
     }
-    let reply = call(view, "Page.captureScreenshot", params).await?;
+    Ok(serde_json::from_value(reply["result"]["value"].clone()).ok())
+}
+
+/// What the window shows right now.
+async fn window_picture(view: &View) -> anyhow::Result<RgbaImage> {
+    let reply = call(view, "Page.captureScreenshot", json!({ "format": "png" })).await?;
+    let png = base64::engine::general_purpose::STANDARD.decode(reply["data"].as_str().unwrap_or_default())?;
+    Ok(image::load_from_memory_with_format(&png, image::ImageFormat::Png)?.to_rgba8())
+}
+
+/// What the window shows, as a PNG.
+async fn capture_window(view: &View) -> anyhow::Result<Vec<u8>> {
+    let reply = call(view, "Page.captureScreenshot", json!({ "format": "png" })).await?;
     Ok(base64::engine::general_purpose::STANDARD.decode(reply["data"].as_str().unwrap_or_default())?)
+}
+
+/// The whole page, made by scrolling it and taking a picture at each stop.
+///
+/// Chromium's own capture beyond the window (`captureBeyondViewport`) repeats
+/// the first window's worth of pixels down the image when the view is drawn off
+/// screen, so it cannot be used here.
+async fn capture_page(view: &View) -> anyhow::Result<Vec<u8>> {
+    scroller(view, "begin", 0.0).await?.context("the page cannot be scrolled")?;
+    let pictures = take_pictures(view).await;
+    // Whatever happened, the reader's place is given back.
+    let _ = scroller(view, "end", 0.0).await;
+    let (pieces, scrolled, scale, header, footer) = pictures?;
+    tokio::task::spawn_blocking(move || {
+        let image = stitch::stitch(&pieces, &scrolled, scale, header.as_ref(), footer.as_ref(), MAX_SHOT as u32).context("there is nothing to save")?;
+        let mut png = Vec::new();
+        image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        Ok(png)
+    })
+    .await?
+}
+
+type Pictures = (Vec<RgbaImage>, Vec<f64>, f64, Option<RgbaImage>, Option<RgbaImage>);
+
+async fn take_pictures(view: &View) -> anyhow::Result<Pictures> {
+    let (mut pieces, mut scrolled): (Vec<RgbaImage>, Vec<f64>) = (Vec::new(), Vec::new());
+    let (mut scale, mut header, mut footer) = (1.0, None, None);
+    let mut target = 0.0;
+    let mut rows = 0;
+    loop {
+        // Moves the page and waits until it has been drawn; the first stop is the top.
+        let Some(spot) = scroller(view, "scroll", target).await? else { break };
+        // Not moving means the end (or a container that is not the one scrolling): never repeat a picture.
+        if !stitch::advanced(scrolled.last().copied(), spot.y) {
+            break;
+        }
+        // The compositor hands over the frame after the one the page reported.
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let window = window_picture(view).await?;
+        if pieces.is_empty() {
+            scale = f64::from(window.width()) / spot.vw.max(1.0);
+        }
+        let px = |css: f64| (css * scale).round().max(0.0) as u32;
+        let (x, w) = (px(spot.x).min(window.width()), px(spot.w));
+        let (top, h) = (px(spot.top).min(window.height()), px(spot.h));
+        let (w, h) = (w.min(window.width() - x), h.min(window.height() - top));
+        if w == 0 || h == 0 {
+            anyhow::bail!("the page has nothing to show");
+        }
+        if pieces.is_empty() {
+            rows = h;
+            // What does not scroll with the content: the bars around the container.
+            if top > 0 {
+                header = Some(image::imageops::crop_imm(&window, x, 0, w, top).to_image());
+            }
+            if top + h < window.height() {
+                footer = Some(image::imageops::crop_imm(&window, x, top + h, w, window.height() - top - h).to_image());
+            }
+        }
+        if h != rows {
+            // The container changed size under us; what we have is consistent, so stop here.
+            break;
+        }
+        pieces.push(image::imageops::crop_imm(&window, x, top, w, h).to_image());
+        scrolled.push(spot.y);
+        let drawn: u32 = stitch::plan(&scrolled, rows, scale, u32::MAX).1;
+        if stitch::is_end(spot.y, spot.max) || pieces.len() >= stitch::MAX_PIECES || drawn >= MAX_SHOT as u32 {
+            break;
+        }
+        target = stitch::next_stop(spot.y, spot.h);
+    }
+    Ok((pieces, scrolled, scale, header, footer))
 }
 
 wrap_pdf_print_callback! {
@@ -121,7 +220,7 @@ impl App {
         let Some(view) = self.active_view() else { return };
         let name = self.page_name();
         self.services.runtime.spawn(async move {
-            let png = match capture(&view, whole).await {
+            let png = match if whole { capture_page(&view).await } else { capture_window(&view).await } {
                 Ok(png) => png,
                 Err(err) => return notify_error(format!("The screenshot failed: {err:#}")),
             };

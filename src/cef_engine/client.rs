@@ -255,9 +255,7 @@ impl Render {
 
     /// Tell the UI once; it always draws the newest frame.
     fn frame(&self) {
-        if !self.view.frame_pending.swap(true, Ordering::AcqRel) {
-            emit(EngineEvent::Frame { view: self.view.id });
-        }
+        self.view.frame_ready();
     }
 }
 
@@ -409,10 +407,12 @@ wrap_load_handler! {
             });
         }
 
-        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, transition: TransitionType) {
             let Some(frame) = frame else { return };
             let url = text(frame.url());
             if frame.is_main() == 1 {
+                let history = *transition.as_ref() as u32 & cef::sys::cef_transition_type_t::TT_FORWARD_BACK_FLAG as u32 != 0;
+                self.view.hold_frame(history);
                 *lock(&self.view.upgraded_from) = None;
                 self.view.drop_placeholder(&url);
             }

@@ -186,6 +186,7 @@ impl App {
             self.close_popover();
             return;
         }
+        self.cancel_offer(view);
         if let Some(id) = self.tab_of(view, |t| t.crashed = true) {
             self.drop_tab(id);
         }
@@ -220,6 +221,10 @@ impl App {
         }) else {
             return;
         };
+        // An "install as app" offer is about the site it was opened on.
+        if tab_icons::origin_of(&before) != tab_icons::origin_of(url) {
+            self.cancel_offer(view);
+        }
         match plan {
             IconPlan::Cached => self.renew_stale_icon(view, url),
             // A single-page app may never load or advertise anything: ask for /favicon.ico.

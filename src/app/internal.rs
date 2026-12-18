@@ -29,23 +29,31 @@ fn shell(name: &str, title: &str, token: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>\
          <meta name=\"color-scheme\" content=\"dark light\"><meta name=\"prism-token\" content=\"{token}\">\
-         <link rel=\"stylesheet\" href=\"/accent.css\"><link rel=\"stylesheet\" href=\"/common.css\"></head>\
+         <link rel=\"stylesheet\" href=\"/common.css\"><link rel=\"stylesheet\" href=\"/accent.css\"></head>\
          <body class=\"{name}\"><div id=\"app\"></div><script type=\"module\" src=\"/page.js\"></script></body></html>"
     )
 }
 
 fn accent_css() -> String {
-    let (light, dark) = crate::palette::from_seed(&services::get().config().appearance.accent_hex);
-    let rules = |a| -> String {
-        let accent = newtab::accent(a);
-        accent
+    let seed = services::get().config().appearance.accent_hex.clone();
+    let (light, dark) = crate::palette::from_seed(&seed);
+    let (light_surfaces, dark_surfaces) = crate::palette::surfaces_from_seed(&seed);
+    let hex = |c: slint::Color| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+    let rules = |a, surfaces: crate::palette::Surfaces, is_light| -> String {
+        let accent: String = newtab::accent(a)
             .as_object()
             .into_iter()
             .flatten()
             .map(|(name, color)| format!("--{}:{};", name.replace('_', "-"), color.as_str().unwrap_or_default()))
-            .collect()
+            .collect();
+        let neutrals: String = surfaces.page_vars(is_light).iter().map(|(name, color)| format!("--{name}:{};", hex(*color))).collect();
+        accent + &neutrals
     };
-    format!(":root{{{}}}@media (prefers-color-scheme: dark){{:root{{{}}}}}", rules(&light), rules(&dark))
+    format!(
+        ":root{{{}}}@media (prefers-color-scheme: dark){{:root{{{}}}}}",
+        rules(&light, light_surfaces, true),
+        rules(&dark, dark_surfaces, false)
+    )
 }
 
 pub fn page(host: &str, path: &str, url: &str) -> Response {

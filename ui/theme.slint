@@ -7,18 +7,42 @@ export global Theme {
     in-out property <bool> dark: true;
 
     // ---- Tonal surfaces (elevation via tone, not shadow) ----
-    out property <color> surface: dark ? #141218 : #fef7ff;
-    out property <color> surface-dim: dark ? #141218 : #ded8e1;
-    out property <color> surface-container-lowest: dark ? #0f0d13 : #ffffff;
-    out property <color> surface-container-low: dark ? #1d1b20 : #f7f2fa;
-    out property <color> surface-container: dark ? #211f26 : #f3edf7;
-    out property <color> surface-container-high: dark ? #2b2930 : #ece6f0;
-    out property <color> surface-container-highest: dark ? #36343b : #e6e0e9;
+    // Neutral roles are tinted with the seed colour: one tonal set per mode,
+    // generated in Rust (src/palette.rs). The defaults are the baseline purple.
+    in-out property <color> light-surface: #fef7ff;
+    in-out property <color> dark-surface: #141218;
+    in-out property <color> light-surface-dim: #ded8e1;
+    in-out property <color> dark-surface-dim: #141218;
+    in-out property <color> light-surface-container-lowest: #ffffff;
+    in-out property <color> dark-surface-container-lowest: #0f0d13;
+    in-out property <color> light-surface-container-low: #f7f2fa;
+    in-out property <color> dark-surface-container-low: #1d1b20;
+    in-out property <color> light-surface-container: #f3edf7;
+    in-out property <color> dark-surface-container: #211f26;
+    in-out property <color> light-surface-container-high: #ece6f0;
+    in-out property <color> dark-surface-container-high: #2b2930;
+    in-out property <color> light-surface-container-highest: #e6e0e9;
+    in-out property <color> dark-surface-container-highest: #36343b;
+    in-out property <color> light-on-surface: #1d1b20;
+    in-out property <color> dark-on-surface: #e6e0e9;
+    in-out property <color> light-on-surface-variant: #49454f;
+    in-out property <color> dark-on-surface-variant: #cac4d0;
+    in-out property <color> light-outline: #79747e;
+    in-out property <color> dark-outline: #938f99;
+    in-out property <color> light-outline-variant: #cac4d0;
+    in-out property <color> dark-outline-variant: #49454f;
+    out property <color> surface: dark ? dark-surface : light-surface;
+    out property <color> surface-dim: dark ? dark-surface-dim : light-surface-dim;
+    out property <color> surface-container-lowest: dark ? dark-surface-container-lowest : light-surface-container-lowest;
+    out property <color> surface-container-low: dark ? dark-surface-container-low : light-surface-container-low;
+    out property <color> surface-container: dark ? dark-surface-container : light-surface-container;
+    out property <color> surface-container-high: dark ? dark-surface-container-high : light-surface-container-high;
+    out property <color> surface-container-highest: dark ? dark-surface-container-highest : light-surface-container-highest;
 
-    out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
-    out property <color> on-surface-variant: dark ? #cac4d0 : #49454f;
-    out property <color> outline: dark ? #938f99 : #79747e;
-    out property <color> outline-variant: dark ? #49454f : #cac4d0;
+    out property <color> on-surface: dark ? dark-on-surface : light-on-surface;
+    out property <color> on-surface-variant: dark ? dark-on-surface-variant : light-on-surface-variant;
+    out property <color> outline: dark ? dark-outline : light-outline;
+    out property <color> outline-variant: dark ? dark-outline-variant : light-outline-variant;
 
     // ---- Accent roles ----
     // Accent ("Material You") roles: one tonal palette per mode, generated in

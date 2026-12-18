@@ -385,6 +385,61 @@ impl View {
     }
 }
 
+/// How long a new page may take to paint before its blank first frame is shown after all.
+const FIRST_PAINT_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How long after the page has taken the colour scheme again (see [`View::hold_frame`]) a frame
+/// of the old scheme can still be on its way here: a few display frames.
+const SCHEME_SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
+
+impl View {
+    /// Tell the UI once; it always draws the newest frame.
+    pub fn frame_ready(&self) {
+        if !self.frame_pending.swap(true, Ordering::AcqRel) {
+            emit(EngineEvent::Frame { view: self.id });
+        }
+    }
+
+    /// A page was committed: keep showing what is on screen until it has painted (see
+    /// [`Surface::hold`]), but not for longer than [`FIRST_PAINT_WAIT`].
+    ///
+    /// `history`: the page was reached by Back or Forward, so Chromium may have restored it from
+    /// its back/forward cache. It then paints once before the emulated colour scheme is back, in
+    /// the browser's own (light) one: a real, not blank, frame in front of a dark page. So the
+    /// scheme is sent again, and frames wait until the page has taken it and [`SCHEME_SETTLE`] has
+    /// passed; the newest of them is shown then.
+    pub fn hold_frame(&self, history: bool) {
+        let epoch = self.surface.hold(history);
+        let runtime = &crate::services::get().runtime;
+        let view = self.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(FIRST_PAINT_WAIT).await;
+            if view.surface.flush(Some(epoch)) {
+                view.frame_ready();
+            }
+        });
+        if history {
+            let view = self.clone();
+            cdp::reapply_color_scheme(self, move || {
+                let view = view.clone();
+                crate::services::get().runtime.spawn(async move {
+                    tokio::time::sleep(SCHEME_SETTLE).await;
+                    if view.surface.flush(Some(epoch)) {
+                        view.frame_ready();
+                    }
+                });
+            });
+        }
+    }
+
+    /// The page has painted: what Chromium sent last is the page itself, not a placeholder.
+    pub fn release_frame(&self) {
+        if self.surface.release() {
+            self.frame_ready();
+        }
+    }
+}
+
 pub fn browser_settings() -> BrowserSettings {
     BrowserSettings { windowless_frame_rate: FRAME_RATE, background_color: 0xffff_ffff, ..Default::default() }
 }

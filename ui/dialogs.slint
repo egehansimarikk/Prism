@@ -1,5 +1,5 @@
 // The WebHID device chooser, the "install as app" confirmation and the bookmark editor.
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, Spinner } from "std-widgets.slint";
 import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog, Motion } from "theme.slint";
 import { Shell, HidRow } from "state.slint";
 
@@ -115,6 +115,14 @@ export component InstallDialog inherits Dialog {
                     width: 64px;
                     height: 64px;
                     if Shell.install.has-icon: Image { width: parent.width; height: parent.height; source: Shell.install.icon; image-fit: contain; }
+                    // Over the tab's own icon, in its corner; alone, in the middle.
+                    if Shell.install.loading: Spinner {
+                        width: 24px;
+                        height: 24px;
+                        x: Shell.install.has-icon ? parent.width - self.width : (parent.width - self.width) / 2;
+                        y: Shell.install.has-icon ? parent.height - self.height : (parent.height - self.height) / 2;
+                        indeterminate: true;
+                    }
                 }
                 VerticalLayout {
                     alignment: center;
@@ -128,7 +136,7 @@ export component InstallDialog inherits Dialog {
                 alignment: end;
                 spacing: 8px;
                 TextButton { text: "Cancel"; clicked => { Shell.install-answer(false); } }
-                FilledButton { text: "Install"; enabled: Shell.install-name != ""; clicked => { Shell.install-answer(true); } }
+                FilledButton { text: "Install"; enabled: Shell.install-name != "" && !Shell.install.loading; clicked => { Shell.install-answer(true); } }
             }
         }
     }

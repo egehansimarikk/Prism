@@ -142,7 +142,7 @@ export component NowPlaying inherits Rectangle {
 
     // Shown as it is without artwork.
     Rectangle {
-        background: @linear-gradient(135deg, #4f378b 0%, #2b2930 55%, #633b48 100%);
+        background: @linear-gradient(135deg, Theme.dark-primary-container 0%, Theme.dark-surface-container-high 55%, #633b48 100%);
     }
     if root.entry.has-art: Image {
         width: parent.width;

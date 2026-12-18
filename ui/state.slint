@@ -96,7 +96,8 @@ export struct Prompt {
 export struct HidRow { name: string, ids: string, nodes: string, blocked: bool, chmod: string, udev: string }
 export struct HidPicker { visible: bool, site: string, rows: [HidRow] }
 export struct BookmarkEdit { visible: bool, title: string }
-export struct InstallOffer { visible: bool, url: string, has-icon: bool, icon: image }
+// `loading`: the dialog is open on what the tab already knows; the manifest and icon are still coming.
+export struct InstallOffer { visible: bool, loading: bool, url: string, has-icon: bool, icon: image }
 
 export enum Popover {
     none, suggestions, downloads, menu, site, media, profiles, context, logins, extension, extensions, group, capture, print

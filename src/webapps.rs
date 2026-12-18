@@ -26,6 +26,7 @@ pub struct WebApp {
     pub profile: String,
 }
 
+#[derive(Clone)]
 pub enum Icon {
     /// A square 256×256 PNG.
     Png(Vec<u8>),
@@ -165,8 +166,8 @@ pub fn uninstall(data: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Decode PNG, ICO, JPEG or WebP into the launcher icon: a 256×256 PNG.
-pub fn launcher_icon(bytes: &[u8]) -> Result<Vec<u8>> {
+/// Decode PNG, ICO, JPEG or WebP and fit it into the launcher icon's square canvas.
+pub fn launcher_canvas(bytes: &[u8]) -> Result<RgbaImage> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
         bail!("the icon is empty or too large");
     }
@@ -176,7 +177,11 @@ pub fn launcher_icon(bytes: &[u8]) -> Result<Vec<u8>> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let source = reader.decode().context("undecodable icon")?.to_rgba8();
+    fit_canvas(reader.decode().context("undecodable icon")?.to_rgba8())
+}
+
+/// Centre `source` in a transparent 256×256 square, scaled to fit.
+pub fn fit_canvas(source: RgbaImage) -> Result<RgbaImage> {
     let (w, h) = source.dimensions();
     if w == 0 || h == 0 {
         bail!("the icon is empty");
@@ -187,6 +192,11 @@ pub fn launcher_icon(bytes: &[u8]) -> Result<Vec<u8>> {
     let fitted = image::imageops::resize(&source, nw, nh, FilterType::Lanczos3);
     let mut canvas = RgbaImage::new(ICON_SIZE, ICON_SIZE);
     image::imageops::overlay(&mut canvas, &fitted, i64::from((ICON_SIZE - nw) / 2), i64::from((ICON_SIZE - nh) / 2));
+    Ok(canvas)
+}
+
+/// The launcher icon as the PNG file written beside the desktop entry.
+pub fn encode_png(canvas: &RgbaImage) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     canvas.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
     Ok(out)
@@ -266,7 +276,7 @@ mod tests {
     fn entry_and_icon_are_written_listed_and_removed() {
         let dir = tempfile::tempdir().unwrap();
         let app = app();
-        install(dir.path(), Path::new("/opt/My Apps/prism"), &app, &Icon::Png(launcher_icon(&png(64, 32)).unwrap())).unwrap();
+        install(dir.path(), Path::new("/opt/My Apps/prism"), &app, &Icon::Png(encode_png(&launcher_canvas(&png(64, 32)).unwrap()).unwrap())).unwrap();
         let entry = std::fs::read_to_string(dir.path().join(format!("applications/{}.desktop", app.id))).unwrap();
         assert!(entry.contains("Name=ATK Hub\n"), "{entry}");
         assert!(entry.contains("Exec=\"/opt/My Apps/prism\" \"--app=https://hub.atk.pro/\" \"--profile=default\"\n"), "{entry}");
