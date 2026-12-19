@@ -88,6 +88,8 @@ function codecs() {
   const box = h("div", { class: "card" });
   let state = data.runtime;
   let timer;
+  // Why the server's offer could not be read; stays on the card, unlike a toast.
+  let checkError = "";
   const set = (next) => { state = next; draw(); };
   const call = (name, body) => async () => set(await api(name, body));
   const watch = () => {
@@ -97,7 +99,9 @@ function codecs() {
   };
 
   const download = async () => {
-    const offer = await api("runtime/check");
+    checkError = "";
+    let offer;
+    try { offer = await api("runtime/check"); } catch (error) { checkError = error.message; draw(); return; }
     const note = h("p", {}, `Prism downloads Chromium ${offer.version.split("+")[0]} with H.264 and AAC (${megabytes(offer.size)}) from ${state.host}. `,
       "The file is checked against the checksum in the server's manifest before anything is installed. It is used only if you keep it turned on, and you can remove it at any time.");
     if (await dialog("Download the runtime?", note, "Download", () => api("runtime/install").then(set))) watch();
@@ -129,7 +133,8 @@ function codecs() {
     }
     if (installed && !job.running) rows.push(row("Remove the download", "Frees its disk space. Prism goes back to the Chromium it came with at the next start.",
       button("Remove", async () => { if (await confirm("Remove the downloaded runtime?", "H.264 and AAC stop playing after the next start.", "Remove")) set(await api("runtime/remove")); }, "text danger")));
-    if (job.phase === "failed" && job.error && !job.running) rows.push(row("The download did not work", job.error, button("Try again", download, "text")));
+    const problem = checkError || (job.phase === "failed" && job.error);
+    if (problem && !job.running) rows.push(row("The download did not work", h("span", { class: "error" }, problem), button("Try again", download, "text")));
     if (failure && !job.running) rows.push(row("Prism went back to its own Chromium", failure));
     box.replaceChildren(...rows);
     watch();
@@ -148,7 +153,8 @@ function appearance() {
       h("input", { type: "color", value: a.accent_hex.toLowerCase(), "aria-label": "Own colour", title: "Own colour", onchange: (e) => attempt(() => recolor(e.target.value)) }))),
     row("Page zoom", "For sites without their own zoom.", choose("Page zoom", data.zooms.map((z) => [z, Math.round(z * 100) + "%"]), a.default_zoom, (v) => change({ appearance: { default_zoom: Number(v) } }))),
     flag("appearance", "vertical_tabs", "Tabs at the side", "A list with search instead of a strip at the top."),
-    flag("appearance", "compact_tabs", "Compact tabs"));
+    flag("appearance", "compact_tabs", "Compact tabs"),
+    flag("appearance", "system_title_bar", "System title bar", "Use the window system's title bar instead of the buttons in the tab bar."));
 }
 
 async function recolor(hex) {

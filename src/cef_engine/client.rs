@@ -401,18 +401,20 @@ wrap_load_handler! {
 
     impl LoadHandler {
         fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: i32, can_go_back: i32, can_go_forward: i32) {
+            if is_loading == 0 {
+                self.view.navigation_stopped();
+            }
             let back = can_go_back == 1 && browser.is_some_and(|b| history::can_go_back(b));
             emit(EngineEvent::Loading {
                 view: self.view.id, loading: is_loading == 1, back, forward: can_go_forward == 1,
             });
         }
 
-        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, transition: TransitionType) {
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
             let Some(frame) = frame else { return };
             let url = text(frame.url());
             if frame.is_main() == 1 {
-                let history = *transition.as_ref() as u32 & cef::sys::cef_transition_type_t::TT_FORWARD_BACK_FLAG as u32 != 0;
-                self.view.hold_frame(history);
+                self.view.hold_frame();
                 *lock(&self.view.upgraded_from) = None;
                 self.view.drop_placeholder(&url);
             }

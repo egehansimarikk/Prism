@@ -388,9 +388,11 @@ impl View {
 /// How long a new page may take to paint before its blank first frame is shown after all.
 const FIRST_PAINT_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// How long after the page has taken the colour scheme again (see [`View::hold_frame`]) a frame
-/// of the old scheme can still be on its way here: a few display frames.
-const SCHEME_SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
+/// How long a frame of the old colour scheme can still be on its way after the page has drawn one
+/// in the new: two display frames, one to composite and one to hand over.
+fn scheme_settle() -> std::time::Duration {
+    std::time::Duration::from_micros(2_000_000 / FRAME_RATE as u64)
+}
 
 impl View {
     /// Tell the UI once; it always draws the newest frame.
@@ -400,36 +402,64 @@ impl View {
         }
     }
 
+    /// A navigation to another document has begun (a reload, Back or Forward, a link, an address).
+    ///
+    /// With a dark colour scheme the page that is being created paints, before it commits, in the
+    /// browser's own light one: Chromium only restores the emulated scheme (see
+    /// [`cdp::reapply_color_scheme`]) when the page commits, and those frames are real, not blank,
+    /// pictures that arrive in front of the dark page. Nothing is shown from now until the commit
+    /// ([`View::hold_frame`]), or until it is clear that there will be none
+    /// ([`View::navigation_stopped`]), but never for longer than [`FIRST_PAINT_WAIT`].
+    pub fn navigation_started(&self) {
+        if cdp::is_dark() {
+            let epoch = self.surface.hold_navigation();
+            self.flush_later(epoch);
+        }
+    }
+
+    /// The load ended. If the page never committed (a download, a cancelled load), what was held
+    /// back since [`View::navigation_started`] is shown now.
+    pub fn navigation_stopped(&self) {
+        if self.surface.end_navigation() {
+            self.frame_ready();
+        }
+    }
+
     /// A page was committed: keep showing what is on screen until it has painted (see
     /// [`Surface::hold`]), but not for longer than [`FIRST_PAINT_WAIT`].
     ///
-    /// `history`: the page was reached by Back or Forward, so Chromium may have restored it from
-    /// its back/forward cache. It then paints once before the emulated colour scheme is back, in
-    /// the browser's own (light) one: a real, not blank, frame in front of a dark page. So the
-    /// scheme is sent again, and frames wait until the page has taken it and [`SCHEME_SETTLE`] has
-    /// passed; the newest of them is shown then.
-    pub fn hold_frame(&self, history: bool) {
-        let epoch = self.surface.hold(history);
-        let runtime = &crate::services::get().runtime;
-        let view = self.clone();
-        runtime.spawn(async move {
-            tokio::time::sleep(FIRST_PAINT_WAIT).await;
-            if view.surface.flush(Some(epoch)) {
-                view.frame_ready();
-            }
-        });
-        if history {
+    /// With a dark colour scheme, frames are also kept back until the page has taken the scheme
+    /// again. A new document, or one restored from the back/forward cache, starts in the browser's
+    /// own (light) scheme and gets the emulated one only when the renderer's main thread gets to it,
+    /// so a page that is busy can paint first. [`cdp::reapply_color_scheme`] says when the page has
+    /// drawn a frame of the right one; [`scheme_settle`] later the newest frame is the page. In a
+    /// light scheme nothing is different, and nothing waits.
+    pub fn hold_frame(&self) {
+        let settle = cdp::is_dark();
+        let epoch = self.surface.hold(settle);
+        self.flush_later(epoch);
+        if settle {
             let view = self.clone();
             cdp::reapply_color_scheme(self, move || {
-                let view = view.clone();
                 crate::services::get().runtime.spawn(async move {
-                    tokio::time::sleep(SCHEME_SETTLE).await;
-                    if view.surface.flush(Some(epoch)) {
+                    tokio::time::sleep(scheme_settle()).await;
+                    if view.surface.settle(epoch) {
                         view.frame_ready();
                     }
                 });
             });
         }
+    }
+
+    /// Whatever the page did, a hold ends after [`FIRST_PAINT_WAIT`].
+    fn flush_later(&self, epoch: u64) {
+        let view = self.clone();
+        crate::services::get().runtime.spawn(async move {
+            tokio::time::sleep(FIRST_PAINT_WAIT).await;
+            if view.surface.flush(Some(epoch)) {
+                view.frame_ready();
+            }
+        });
     }
 
     /// The page has painted: what Chromium sent last is the page itself, not a placeholder.

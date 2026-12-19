@@ -4,7 +4,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use cef::*;
-use slint::ComponentHandle;
 
 use super::favicon::{IconPlan, icon_plan};
 use super::strip::{Certificate, Tab, TabId};
@@ -120,7 +119,7 @@ impl App {
             }
             EngineEvent::Fullscreen { view, on } => {
                 self.tab_of(view, |t| t.fullscreen = on);
-                self.ui.window().set_fullscreen(on || self.input.borrow().fullscreen);
+                self.set_fullscreen(on || self.input.borrow().fullscreen);
                 if on {
                     self.toast("Press Esc to leave full screen.");
                 }

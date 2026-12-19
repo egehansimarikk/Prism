@@ -410,7 +410,9 @@ export component Popovers inherits Rectangle {
     in property <length> bar;
     in property <length> omnibox-x;
     in property <length> omnibox-width;
-    private property <length> right-edge: self.width - 10px;
+    // The window's own buttons take this much of the toolbar's right end.
+    in property <length> right-inset;
+    private property <length> right-edge: self.width - 10px - self.right-inset;
 
     function left-of(x: length, w: length) -> length { return clamp(x, 8px, max(8px, root.width - w - 8px)); }
     function top-of(y: length, h: length) -> length { return clamp(y, 8px, max(8px, root.height - h - 8px)); }

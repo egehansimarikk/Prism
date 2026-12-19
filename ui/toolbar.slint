@@ -2,6 +2,7 @@ import { Theme, Icons, Icon, IconButton, ReloadButton, LinearProgress, Motion } 
 import { Shell, Popover, ExtensionButton } from "state.slint";
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
+import { WindowChrome, WindowControls, TitleDrag } from "windowcontrols.slint";
 
 component Omnibox inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
@@ -224,6 +225,10 @@ export component Toolbar inherits Rectangle {
     clip: true;
     background: Theme.surface;
     private property <length> top: (root.height - 40px) / 2;
+    // With the tabs at the side this is the top row of the window: it moves the
+    // window and holds its buttons.
+    private property <length> controls: Shell.vertical && WindowChrome.shown ? WindowChrome.width - 8px : 0px;
+    TitleDrag { active: Shell.vertical; }
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -273,7 +278,9 @@ export component Toolbar inherits Rectangle {
             badge-color: Theme.primary;
             clicked => { Shell.command("menu"); }
         }
+        Rectangle { width: root.controls; }
     }
+    if Shell.vertical: WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }
 }
 
 export component BookmarksBar inherits Rectangle {

@@ -45,7 +45,7 @@ main { max-width:880px; margin:0 auto; padding:32px 24px 96px; }
 .row.line .title a { color:inherit; text-decoration:none; }
 .row.line .title a:hover { text-decoration:underline; }
 .sub, .muted { color:var(--muted); font-size:13px; }
-.error { color:var(--error); }
+.error { color:var(--error); overflow-wrap:anywhere; }
 .ok { color:var(--ok); }
 .empty { padding:56px 16px; text-align:center; color:var(--muted); }
 .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }

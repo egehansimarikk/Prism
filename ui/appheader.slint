@@ -1,11 +1,13 @@
 // The header of an installed app's window, in place of tabs and toolbar.
 import { Theme, Icons, Icon, IconButton, ReloadButton, LinearProgress, Motion } from "theme.slint";
 import { Shell, Popover } from "state.slint";
+import { WindowChrome, WindowControls, TitleDrag } from "windowcontrols.slint";
 
 export component AppHeader inherits Rectangle {
     height: 48px;
     background: Theme.surface;
     private property <length> top: (self.height - 36px) / 2;
+    TitleDrag { }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 8px;
@@ -60,6 +62,8 @@ export component AppHeader inherits Rectangle {
         }
         IconButton { y: root.top; size: 36px; icon: Icons.open-external; tooltip: "Open in Prism"; clicked => { Shell.command("open-in-browser"); } }
         IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; icon-rotation: self.selected ? 90deg : 0deg; animate icon-rotation { duration: Motion.spring; easing: Motion.springy; } clicked => { Shell.command("menu"); } }
+        Rectangle { width: WindowChrome.shown ? WindowChrome.width - 8px : 0px; }
     }
+    WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }
     if Shell.loading: LinearProgress { x: 0; y: parent.height - 2px; width: parent.width; height: 2px; progress: Shell.progress; }
 }

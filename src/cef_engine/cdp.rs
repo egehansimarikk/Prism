@@ -158,6 +158,10 @@ pub fn set_dark(dark: bool) {
     DARK.store(dark, Ordering::Relaxed);
 }
 
+pub fn is_dark() -> bool {
+    DARK.load(Ordering::Relaxed)
+}
+
 fn color_scheme_params() -> Value {
     let value = if DARK.load(Ordering::Relaxed) { "dark" } else { "light" };
     json!({ "features": [{ "name": "prefers-color-scheme", "value": value }] })
@@ -167,11 +171,30 @@ fn set_color_scheme(view: &View, session: Option<String>) {
     call(view, session, "Emulation.setEmulatedMedia", color_scheme_params(), |_| {});
 }
 
-/// Tell the page again what `prefers-color-scheme` answers; `done` runs once it has taken it. A
-/// page that comes back from the back/forward cache loses the emulation for its first frame, and
-/// Chromium puts it back only afterwards, so this makes sure no later frame is in the wrong scheme.
+/// Tell the page again what `prefers-color-scheme` answers; `done` runs once the page has drawn a
+/// frame with it. A page that comes back from the back/forward cache, or is created for a
+/// navigation, is in the browser's own scheme until Chromium puts the emulation back, so no frame
+/// from before can be told from the page.
+///
+/// "Has drawn a frame": the command is answered when the page has taken the scheme, and two
+/// animation frames later the first one with it is committed. That follows a busy page, which a
+/// fixed wait would not. `done` also runs if the page cannot be asked; a page that never draws
+/// (a hidden one) is left to the caller's time limit.
 pub fn reapply_color_scheme(view: &View, done: impl FnOnce() + Send + 'static) {
-    call(view, None, "Emulation.setEmulatedMedia", color_scheme_params(), move |_| done());
+    let view_for_frames = view.clone();
+    call(view, None, "Emulation.setEmulatedMedia", color_scheme_params(), move |_| {
+        call(
+            &view_for_frames,
+            None,
+            "Runtime.evaluate",
+            json!({
+                "expression": "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(0))))",
+                "awaitPromise": true,
+                "returnByValue": true,
+            }),
+            move |_| done(),
+        );
+    });
 }
 
 pub fn refresh_color_scheme(view: &View) {
@@ -312,6 +335,14 @@ fn received(view: &View, mut message: Value) {
         Some("Runtime.executionContextsCleared") if session.is_none() => {
             lock(&view.cdp.origins).clear();
             crate::hid::bridge::context_gone(view.id, None);
+        }
+        Some("Page.frameStartedNavigating") if session.is_none() => {
+            // Before the page commits; see `View::navigation_started`.
+            let top = lock(&view.cdp.main_frame).clone();
+            let mine = top.is_empty() || params["frameId"].as_str() == Some(top.as_str());
+            if mine && !matches!(params["navigationType"].as_str(), Some("sameDocument" | "historySameDocument")) {
+                view.navigation_started();
+            }
         }
         Some("Page.frameNavigated") if session.is_none() => {
             let frame = &params["frame"];

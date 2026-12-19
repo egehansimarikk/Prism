@@ -116,6 +116,8 @@ export global Motion {
     // curve would drop most of the way at once and look like a cut.
     out property <duration> exit: 180ms;
     out property <easing> leaving: ease-in-out;
+    // The bars sliding away for fullscreen and back.
+    out property <duration> chrome: 200ms;
 }
 
 // Keeps an `if` element alive while it animates out. Bind the element's

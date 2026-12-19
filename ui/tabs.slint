@@ -1,6 +1,7 @@
 import { Spinner, ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, IconButton, TextField, Motion } from "theme.slint";
 import { Shell, TabRow } from "state.slint";
+import { WindowChrome, WindowControls, TitleDrag } from "windowcontrols.slint";
 
 export component SiteIcon inherits Rectangle {
     in property <image> icon;
@@ -390,7 +391,11 @@ export component TabStrip inherits Rectangle {
     // short the layout hands the spare width to the tabs, from their 48px
     // minimum, and to the spacer after them alike.
     private property <int> flexible: max(0, Shell.tabs.length - Shell.closing-tabs - Shell.pinned-count);
-    private property <length> share: clamp((self.width - 46px - (Shell.tabs.length + 1) * 2px - Shell.pinned-count * 44px + 48px) / (self.flexible + 1), 48px, 240px);
+    // Room kept for the window's buttons, beyond the layout's own padding.
+    private property <length> controls: WindowChrome.shown ? WindowChrome.width - 8px : 0px;
+    private property <length> share: clamp((self.width - self.controls - 46px - (Shell.tabs.length + 1) * 2px - Shell.pinned-count * 44px + 48px) / (self.flexible + 1), 48px, 240px);
+    // Under the tabs: the empty part of the strip moves the window.
+    TitleDrag { }
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -419,7 +424,9 @@ export component TabStrip inherits Rectangle {
             clicked => { Shell.command("new-tab"); }
         }
         Rectangle { horizontal-stretch: 1; }
+        Rectangle { width: root.controls; }
     }
+    WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }
     DragClock { }
 }
 

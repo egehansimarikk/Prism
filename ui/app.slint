@@ -7,6 +7,7 @@ import { TabStrip, TabSidebar, TabDrag } from "tabs.slint";
 import { Toolbar, BookmarksBar, FindBar } from "toolbar.slint";
 import { PageArea } from "page.slint";
 import { AppHeader } from "appheader.slint";
+import { WindowChrome } from "windowcontrols.slint";
 import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
 
@@ -23,12 +24,17 @@ export component AppWindow inherits Window {
     min-height: 420px;
     background: Theme.surface-container;
     default-font-size: Theme.body-md;
+    // Prism draws the buttons and the window system the frame, or the other way round.
+    no-frame: Shell.csd;
+    // Without a frame the edge of the window is the handle for resizing.
+    resize-border-width: Shell.csd && !Shell.maximized && !Shell.fullscreen ? 5px : 0px;
+    changed maximized => { Shell.maximized = self.maximized; }
 
     out property <bool> page-focused: page-keys.has-focus;
     out property <bool> omnibox-focused: toolbar.omnibox-focused;
     out property <length> page-x: pages.absolute-position.x;
     out property <length> page-y: pages.absolute-position.y;
-    out property <length> bar-bottom: bar.y + bar.height;
+    out property <length> bar-bottom: bar-clip.height;
 
     public function focus-page() { page-keys.focus(); }
     public function focus-omnibox() { toolbar.focus-omnibox(); }
@@ -38,7 +44,10 @@ export component AppWindow inherits Window {
     // Keep the standard widgets in step with the theme.
     private property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
-    init => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => {
+        Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
+        Shell.maximized = self.maximized;
+    }
 
     // Keys for pages are taken from the window system (src/app/shortcuts.rs);
     // this scope only says that a page has the keyboard.
@@ -48,32 +57,62 @@ export component AppWindow inherits Window {
         changed has-focus => { Shell.command("page-focus"); }
     }
 
-    bar := VerticalLayout {
+    // How much of the chrome is out: 0 in fullscreen. The bars slide up under the top
+    // edge and fade, and the side panel narrows to nothing.
+    private property <float> chrome-t: Shell.fullscreen ? 0 : 1;
+    animate chrome-t { duration: Motion.chrome; easing: Shell.fullscreen ? Motion.leaving : Motion.decelerate; }
+    // Where the page is going to be. It takes that place at once and stays there while the
+    // chrome glides over it: resizing Chromium on every frame of the glide made it repaint
+    // at a new size 60 times a second, and let the window fall behind a configure of the
+    // window system, which shows what is behind the window until the next frame arrives.
+    private property <length> page-top: Shell.fullscreen ? 0px : bar.preferred-height;
+    private property <length> page-left: Shell.vertical && !Shell.app-mode && !Shell.fullscreen ? Shell.vertical-width : 0px;
+
+    // Always opaque, so nothing of what is behind the window can show: the pages' own
+    // backdrop is Theme.surface, the chrome's is the window's.
+    pages := PageArea {
+        x: root.page-left;
+        y: root.page-top;
+        width: parent.width - self.x;
+        height: parent.height - self.y;
+    }
+    // The chrome is over the page, not beside it, for as long as it is on the way out.
+    bar-clip := Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: Shell.fullscreen ? 0px : self.preferred-height;
-        visible: !Shell.fullscreen;
-        if !Shell.vertical && !Shell.app-mode: TabStrip { }
-        if Shell.app-mode: AppHeader { }
-        toolbar := Toolbar { visible: !Shell.app-mode; height: Shell.app-mode ? 0px : self.natural-height; }
-        // Grows out from under the toolbar; the page follows it down.
-        BookmarksBar {
-            private property <bool> wanted: Shell.bookmarks-bar && Shell.bookmarks.length > 0 && !Shell.app-mode;
-            private property <float> t: wanted ? 1 : 0;
-            animate t { duration: wanted ? Motion.medium : Motion.exit; easing: wanted ? Motion.decelerate : Motion.leaving; }
-            height: self.t * 36px;
-            opacity: self.t;
-            visible: self.t > 0;
+        height: root.chrome-t * bar.preferred-height;
+        opacity: root.chrome-t;
+        clip: true;
+        visible: self.height > 0.5px;
+        bar := VerticalLayout {
+            x: 0;
+            y: -(1 - root.chrome-t) * self.preferred-height;
+            width: parent.width;
+            height: self.preferred-height;
+            if !Shell.vertical && !Shell.app-mode: TabStrip { }
+            if Shell.app-mode: AppHeader { }
+            toolbar := Toolbar { visible: !Shell.app-mode; height: Shell.app-mode ? 0px : self.natural-height; }
+            // Grows out from under the toolbar; the page follows it down.
+            BookmarksBar {
+                private property <bool> wanted: Shell.bookmarks-bar && Shell.bookmarks.length > 0 && !Shell.app-mode;
+                private property <float> t: wanted ? 1 : 0;
+                animate t { duration: wanted ? Motion.medium : Motion.exit; easing: wanted ? Motion.decelerate : Motion.leaving; }
+                height: self.t * 36px;
+                opacity: self.t;
+                visible: self.t > 0;
+            }
         }
     }
-    HorizontalLayout {
+    if Shell.vertical && !Shell.app-mode: Rectangle {
         x: 0;
-        y: bar.height;
-        width: parent.width;
-        height: parent.height - bar.height;
-        if Shell.vertical && !Shell.fullscreen && !Shell.app-mode: TabSidebar { }
-        pages := PageArea { horizontal-stretch: 1; }
+        y: bar-clip.height;
+        width: root.chrome-t * Shell.vertical-width;
+        height: parent.height - bar-clip.height;
+        opacity: root.chrome-t;
+        clip: true;
+        visible: self.width > 0.5px;
+        TabSidebar { x: 0px; width: Shell.vertical-width; }
     }
     private property <float> find-t: Shell.find-open ? 1 : 0;
     animate find-t { duration: Shell.find-open ? Motion.medium : Motion.exit; easing: Shell.find-open ? Motion.decelerate : Motion.leaving; }
@@ -83,18 +122,27 @@ export component AppWindow inherits Window {
         opacity: root.find-t;
         width: 360px + root.find-t * 60px;
         x: parent.width - self.width - 24px;
-        y: bar.height + 8px + (root.find-t - 1) * 12px;
+        y: bar-clip.height + 8px + (root.find-t - 1) * 12px;
     }
-    Notices { width: parent.width; height: parent.height; top-right: bar.height; }
+    Notices { width: parent.width; height: parent.height; top-right: bar-clip.height; }
     Popovers {
         width: parent.width;
         height: parent.height;
-        bar: bar.height;
+        bar: bar-clip.height;
         omnibox-x: Shell.app-mode ? 180px : toolbar.omnibox-x;
         omnibox-width: toolbar.omnibox-width;
+        right-inset: (Shell.vertical || Shell.app-mode) && WindowChrome.shown ? WindowChrome.width - 8px : 0px;
     }
     if Shell.bookmark-edit.visible: BookmarkDialog { width: root.width; height: root.height; }
     if Shell.hid-picker.visible: WebHidPickerDialog { width: root.width; height: root.height; }
     if Shell.install.visible: InstallDialog { width: root.width; height: root.height; }
     if Shell.prompt.visible: PromptDialog { width: root.width; height: root.height; }
+    // No shadow or border comes from the window system any more: a hairline marks the edge.
+    if Shell.csd && !Shell.maximized && root.chrome-t > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        opacity: root.chrome-t;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+    }
 }

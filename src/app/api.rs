@@ -405,7 +405,8 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         // ---------------- Chromium runtime with H.264 and AAC ----------------
         "runtime" => Ok(serde_json::to_value(runtime::status())?),
         "runtime/check" => {
-            let manifest = wait(runtime::fetch_manifest(runtime::MANIFEST_URL))?;
+            let manifest = wait(runtime::fetch_manifest(runtime::MANIFEST_URL))
+                .inspect_err(|err| eprintln!("prism: could not look for the H.264/AAC runtime: {err:#}"))?;
             Ok(json!({ "version": manifest.cef_version, "size": manifest.size_bytes }))
         }
         "runtime/install" => {

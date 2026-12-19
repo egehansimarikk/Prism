@@ -60,6 +60,12 @@ impl App {
             "previous-tab" => self.select_neighbour(-1),
             "mute-tab" => self.tab_command("mute", self.active_id()),
             "quit" => self.quit(),
+            "window-close" => self.quit(),
+            "window-minimize" => self.minimize(),
+            "window-maximize" => {
+                let window = self.ui.window();
+                window.set_maximized(!window.is_maximized());
+            }
 
             "back" => {
                 if let Some(view) = self.active_view() {
@@ -81,7 +87,7 @@ impl App {
             "focus-omnibox" => {
                 if self.shell().get_fullscreen() {
                     self.input.borrow_mut().fullscreen = false;
-                    self.ui.window().set_fullscreen(false);
+                    self.set_fullscreen(false);
                     self.sync_page();
                 }
                 self.ui.invoke_focus_omnibox();
@@ -109,7 +115,7 @@ impl App {
             "fullscreen" => {
                 let on = !self.input.borrow().fullscreen;
                 self.input.borrow_mut().fullscreen = on;
-                self.ui.window().set_fullscreen(on);
+                self.set_fullscreen(on);
                 self.sync_page();
             }
 

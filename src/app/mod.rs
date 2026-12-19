@@ -60,6 +60,9 @@ const SESSION_KEY: &str = "session";
 const SPLIT_KEY: &str = "split_ratio";
 /// How long the first pages wait for extensions, so that they are covered by them.
 const EXTENSION_WAIT: Duration = Duration::from_secs(3);
+/// How long a change of full screen gets before the next one is asked for: a round trip to
+/// the window system and a frame, and a little more for a compositor that animates.
+const FULLSCREEN_SETTLE: Duration = Duration::from_millis(250);
 
 thread_local! {
     /// Installed extensions are running; windows opened later need not wait.
@@ -133,6 +136,14 @@ pub struct App {
     waiting_urls: RefCell<Vec<String>>,
     /// Restarted by every resize: the geometry is saved once the window settles.
     geometry_timer: slint::Timer,
+    /// What the window should be: in full screen or not. Asked of the window system one
+    /// change at a time, see `set_fullscreen`.
+    fullscreen_goal: Cell<bool>,
+    /// What the window system was last asked for.
+    fullscreen_asked: Cell<bool>,
+    /// A change is on its way: the window system has not answered yet.
+    fullscreen_settling: Cell<bool>,
+    fullscreen_timer: slint::Timer,
     /// Small writes that must not make the window wait for the database.
     writer: mpsc::Sender<Write>,
 }
@@ -248,6 +259,10 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         quitting: Cell::new(false),
         waiting_urls: RefCell::new(url.into_iter().collect()),
         geometry_timer: slint::Timer::default(),
+        fullscreen_goal: Cell::new(false),
+        fullscreen_asked: Cell::new(false),
+        fullscreen_settling: Cell::new(false),
+        fullscreen_timer: slint::Timer::default(),
         writer,
     });
     windows::add(window.clone());
@@ -500,6 +515,7 @@ impl App {
         let shell = self.shell();
         shell.set_vertical(config.appearance.vertical_tabs);
         shell.set_compact(config.appearance.compact_tabs);
+        shell.set_csd(!config.appearance.system_title_bar);
         shell.set_home_button(config.general.show_home_button);
         shell.set_bookmarks_bar(config.general.show_bookmarks_bar);
     }
@@ -558,6 +574,61 @@ impl App {
         let page = self.strip.borrow().active_tab().map(Tab::label).unwrap_or_default();
         let profiles = self.services.profiles.list().len();
         if profiles > 1 { format!("{page} — {} — Prism", self.services.profile().name) } else { format!("{page} — Prism") }.into()
+    }
+
+    /// Put the window in or out of full screen.
+    ///
+    /// Not straight through `Window::set_fullscreen`. The window system answers a change
+    /// with a configure some frames later, and until then winit still reports the old state;
+    /// Slint copies that state back into the window on every resize. A second request in
+    /// that time (F11 pressed twice quickly) is therefore undone by the answer to the first,
+    /// and the window ends up in full screen with the chrome shown, or out of it with the
+    /// chrome hidden, and the next F11 does the opposite of what it should. So one change is
+    /// asked for at a time; the latest wish is kept meanwhile and asked for when the
+    /// window system has had time to answer.
+    pub(super) fn set_fullscreen(&self, on: bool) {
+        self.fullscreen_goal.set(on);
+        if !self.fullscreen_settling.get() {
+            self.ask_fullscreen(false);
+        }
+    }
+
+    fn ask_fullscreen(&self, retried: bool) {
+        let goal = self.fullscreen_goal.get();
+        let window = self.ui.window();
+        if window.is_fullscreen() == goal {
+            return;
+        }
+        self.fullscreen_asked.set(goal);
+        self.fullscreen_settling.set(true);
+        window.set_fullscreen(goal);
+        let id = self.id;
+        self.fullscreen_timer.start(slint::TimerMode::SingleShot, FULLSCREEN_SETTLE, move || {
+            windows::with_window(id, move |app| app.fullscreen_settled(retried));
+        });
+    }
+
+    /// The window system has had its time: ask for what was wished for since, or again for
+    /// what a late answer undid (once; a window system that refuses is left alone).
+    fn fullscreen_settled(&self, retried: bool) {
+        self.fullscreen_settling.set(false);
+        let goal = self.fullscreen_goal.get();
+        if goal != self.fullscreen_asked.get() {
+            self.ask_fullscreen(false);
+        } else if self.ui.window().is_fullscreen() != goal && !retried {
+            self.ask_fullscreen(true);
+        }
+    }
+
+    /// Ask the window system to minimise the window.
+    ///
+    /// Not through Slint's `Window::set_minimized`: that keeps a flag, and on Wayland winit
+    /// cannot say whether the window is minimised (`is_minimized()` is always `None`), so
+    /// the flag stays set after the first minimise and every later request is dropped as
+    /// "no change". winit's own request is sent each time.
+    fn minimize(&self) {
+        use slint::winit_030::WinitWindowAccessor;
+        self.ui.window().with_winit_window(|w| w.set_minimized(true));
     }
 
     pub fn raise(&self) {

@@ -223,9 +223,17 @@ struct State {
     /// A navigation has just committed. Until the page paints, Chromium may send a blank white
     /// frame (its base colour); such frames wait in `pending` and `frame` stays as it is.
     holding: bool,
-    /// The hold keeps back every frame, not just blank ones, until [`Surface::flush`]: the page was
-    /// restored from the back/forward cache and may paint once in the wrong colour scheme.
+    /// The hold keeps back every frame, not just blank ones, until [`Surface::settle`] or
+    /// [`Surface::flush`]: a frame of a page that is on its way in can still be in the browser's own
+    /// (light) colour scheme, which no pixel test tells from a page that really looks like that.
     settling: bool,
+    /// The hold began with the navigation and the page has not committed yet; see
+    /// [`Surface::hold_navigation`].
+    precommit: bool,
+    /// The page painted while the hold was settling (see [`Surface::release`]).
+    painted: bool,
+    /// What was kept back in `pending` is a blank white frame.
+    pending_blank: bool,
     /// Which navigation `holding` belongs to, so a late timer cannot end the next one's hold.
     epoch: u64,
     pending: Option<Frame>,
@@ -312,11 +320,37 @@ impl State {
                 self.next = (self.next + RING - 1) % RING;
             }
             self.pending = Some(frame);
+            self.pending_blank = blank;
         } else {
             self.holding = false;
             self.pending = None;
             self.frame = Some(frame);
         }
+    }
+
+    /// Start holding; the number tells later timers whether they still belong to this hold.
+    fn begin(&mut self, settle: bool, precommit: bool) -> u64 {
+        self.holding = true;
+        self.settling = settle;
+        self.precommit = precommit;
+        self.painted = false;
+        self.pending = None;
+        self.pending_blank = false;
+        self.epoch += 1;
+        self.epoch
+    }
+
+    /// Stop holding and show the newest frame that was kept back; true if the picture changed.
+    fn end(&mut self) -> bool {
+        self.holding = false;
+        self.settling = false;
+        self.precommit = false;
+        let Some(frame) = self.pending.take() else { return false };
+        if matches!(frame, Frame::Texture { .. }) {
+            self.next = (self.next + 1) % RING;
+        }
+        self.frame = Some(frame);
+        true
     }
 
     /// Hand the textures back to the context they belong to.
@@ -358,6 +392,7 @@ impl Surface {
             state.frame = None;
             state.holding = false;
             state.settling = false;
+            state.precommit = false;
             state.window = window;
         }
     }
@@ -372,23 +407,35 @@ impl Surface {
             state.frame = None;
             state.holding = false;
             state.settling = false;
+            state.precommit = false;
             state.pending = None;
         }
     }
 
     /// A navigation committed. Until the new page paints, a blank frame does not replace what is
     /// on screen (Chromium sends one in its base colour, white, which flashes in front of a dark
-    /// page). With `settle`, no frame does until [`Surface::flush`]: the page came back from the
-    /// back/forward cache, and its first frame can be the page in the wrong colour scheme, which
-    /// no pixel test tells from a page that really looks like that. Returns the number to give
-    /// [`Surface::flush`] when waiting must end by itself.
+    /// page). With `settle`, no frame does until [`Surface::settle`] or [`Surface::flush`]: the new
+    /// page can paint once in the browser's own colour scheme before the emulated one reaches it.
+    /// Returns the number to give them when waiting must end by itself.
     pub fn hold(&self, settle: bool) -> u64 {
         let Ok(mut state) = self.0.lock() else { return 0 };
-        state.holding = true;
-        state.settling = settle;
-        state.pending = None;
-        state.epoch += 1;
-        state.epoch
+        state.begin(settle, false)
+    }
+
+    /// A navigation to another document has begun. Everything the view draws from now on is held
+    /// back until the page commits (which calls [`Surface::hold`] again) or [`Surface::end_navigation`]
+    /// says that it never will: a page that is being created for it can paint, in the wrong colour
+    /// scheme, well before that.
+    pub fn hold_navigation(&self) -> u64 {
+        let Ok(mut state) = self.0.lock() else { return 0 };
+        state.begin(true, true)
+    }
+
+    /// The navigation ended without a commit (a download, a cancelled load, an error page): show
+    /// what was kept back. Does nothing once the page has committed.
+    pub fn end_navigation(&self) -> bool {
+        let Ok(mut state) = self.0.lock() else { return false };
+        state.precommit && state.end()
     }
 
     /// Stop holding and show the newest frame that was kept back. With `epoch`, only if it is
@@ -398,23 +445,30 @@ impl Surface {
         if epoch.is_some_and(|e| e != state.epoch) {
             return false;
         }
-        state.holding = false;
-        state.settling = false;
-        let Some(frame) = state.pending.take() else { return false };
-        if matches!(frame, Frame::Texture { .. }) {
-            state.next = (state.next + 1) % RING;
+        state.end()
+    }
+
+    /// The page has the right colour scheme from here on, so frames are no longer wrong just for
+    /// arriving. The newest one is shown, unless it is a blank white one and the page has not painted
+    /// yet: then the hold goes on as a plain one.
+    pub fn settle(&self, epoch: u64) -> bool {
+        let Ok(mut state) = self.0.lock() else { return false };
+        if epoch != state.epoch || !state.settling {
+            return false;
         }
-        state.frame = Some(frame);
-        true
+        state.settling = false;
+        if state.painted || state.pending.is_some() && !state.pending_blank { state.end() } else { false }
     }
 
     /// The page has painted. Ends a plain hold like [`Surface::flush`]; a settling hold goes on, as
     /// a first paint says nothing about which colour scheme it was in.
     pub fn release(&self) -> bool {
-        if self.0.lock().is_ok_and(|state| state.settling) {
+        let Ok(mut state) = self.0.lock() else { return false };
+        if state.settling {
+            state.painted = true;
             return false;
         }
-        self.flush(None)
+        state.end()
     }
 
     /// Software frame: `pixels` is premultiplied BGRA, `width`×`height`.
@@ -649,6 +703,84 @@ mod tests {
         assert_eq!(first_pixel(&surface), Some(0x0d), "the newest frame is shown, not the first");
         surface.paint(&solid(0xf6), 10, 10, &[]);
         assert_eq!(first_pixel(&surface), Some(0xf6), "the wait is over");
+    }
+
+    #[test]
+    fn nothing_of_a_page_on_its_way_in_is_shown_before_it_commits_or_after_until_it_has_settled() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        surface.hold_navigation();
+        // The page that is being created paints in the wrong colour scheme before it commits.
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18), "the page on screen stays");
+        // The commit starts a hold of its own; what was kept back is not shown any more.
+        let epoch = surface.hold(true);
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        surface.paint(&solid(0x0d), 10, 10, &[]);
+        assert!(surface.settle(epoch));
+        assert_eq!(first_pixel(&surface), Some(0x0d), "the newest frame, in the right scheme");
+    }
+
+    #[test]
+    fn settling_does_not_show_a_blank_frame_of_a_page_that_has_not_painted() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let epoch = surface.hold(true);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert!(!surface.settle(epoch), "white may be the placeholder");
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        // From here on it is a plain hold: the page's own first frame is shown at once.
+        surface.paint(&solid(0x20), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x20));
+    }
+
+    #[test]
+    fn settling_shows_a_white_page_once_it_has_painted() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let epoch = surface.hold(true);
+        surface.paint(&solid(0xff), 10, 10, &[]);
+        assert!(!surface.release(), "a first paint alone does not end a settling hold");
+        assert!(surface.settle(epoch), "but it makes white a page");
+        assert_eq!(first_pixel(&surface), Some(0xff));
+    }
+
+    #[test]
+    fn a_stale_settle_does_nothing() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        let earlier = surface.hold(true);
+        let current = surface.hold(true);
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert!(!surface.settle(earlier));
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.settle(current));
+    }
+
+    #[test]
+    fn a_navigation_that_never_commits_shows_what_was_held() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        surface.hold_navigation();
+        surface.paint(&solid(0x19), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.end_navigation());
+        assert_eq!(first_pixel(&surface), Some(0x19));
+        surface.paint(&solid(0x1a), 10, 10, &[]);
+        assert_eq!(first_pixel(&surface), Some(0x1a), "the hold is over");
+    }
+
+    #[test]
+    fn the_end_of_a_load_does_not_end_the_hold_of_a_page_that_committed() {
+        let surface = Surface::default();
+        surface.paint(&solid(0x18), 10, 10, &[]);
+        surface.hold_navigation();
+        let epoch = surface.hold(true);
+        surface.paint(&solid(0xf6), 10, 10, &[]);
+        assert!(!surface.end_navigation(), "a fast page is loaded before its scheme is back");
+        assert_eq!(first_pixel(&surface), Some(0x18));
+        assert!(surface.flush(Some(epoch)));
     }
 
     #[test]

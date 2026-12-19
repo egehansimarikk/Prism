@@ -1,0 +1,119 @@
+// The window's own title-bar parts, for when the window system draws no frame:
+// minimise, maximise/restore and close, and the empty stretches that move the window.
+
+import { Theme } from "theme.slint";
+import { Shell } from "state.slint";
+
+export global WindowChrome {
+    out property <length> button: 32px;
+    out property <length> spacing: 4px;
+    // The three buttons and the gap between them and the rest of the bar.
+    out property <length> width: 3 * self.button + 2 * self.spacing + 8px;
+    // The buttons are Prism's own. Fullscreen hides the whole bar they sit in,
+    // so they need no switch of their own: they leave with it.
+    out property <bool> shown: Shell.csd;
+
+    // Glyphs on a 16px grid, every one centred on (8, 8) and drawn with the same
+    // 1.5px round-capped stroke: a 9px line, a 9px rounded square, two 7px ones, an 8px cross.
+    out property <string> minimize: "M3.5 8h9";
+    out property <string> maximize: "M4.5 3.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z";
+    out property <string> restore: "M4.5 5.5h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM5.5 5.5v-1a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1";
+    out property <string> close: "M4 4l8 8M12 4l-8 8";
+}
+
+component Glyph inherits Path {
+    in property <string> shape;
+    in property <color> tint;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: shape;
+    fill: transparent;
+    stroke: tint;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    animate stroke { duration: 140ms; easing: ease-out; }
+}
+
+// A tonal disc that fills in under the pointer and gives a little under a press.
+// The look moves; the hit area stays put.
+component CaptionButton inherits Rectangle {
+    in property <string> shape;
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked();
+    width: WindowChrome.button;
+    height: WindowChrome.button;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    visual := Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: self.height / 2;
+        transform-scale: ta.pressed ? 0.9 : ta.has-hover ? 1.04 : 1;
+        animate transform-scale { duration: 140ms; easing: ease-out; }
+        // At rest a faint disc, so the buttons read as buttons; the pointer brings the tone.
+        background: ta.has-hover || ta.pressed ? (root.danger ? Theme.error-container : Theme.secondary-container) : Theme.on-surface.with-alpha(0.06);
+        animate background { duration: 140ms; easing: ease-out; }
+        // The state layer of a press.
+        Rectangle {
+            border-radius: parent.border-radius;
+            background: (root.danger ? Theme.on-error-container : Theme.on-secondary-container).with-alpha(ta.pressed ? Theme.press-opacity : 0);
+            animate background { duration: 140ms; easing: ease-out; }
+        }
+        Glyph {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            shape: root.shape;
+            tint: ta.has-hover || ta.pressed ? (root.danger ? Theme.on-error-container : Theme.on-secondary-container) : Theme.on-surface-variant;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Fills the right end of a bar; the bar keeps this much room free (`WindowChrome.width`).
+export component WindowControls inherits Rectangle {
+    width: WindowChrome.shown ? WindowChrome.width : 0px;
+    private property <length> step: WindowChrome.button + WindowChrome.spacing;
+    private property <length> top: (self.height - WindowChrome.button) / 2;
+    if WindowChrome.shown: CaptionButton {
+        x: 0px;
+        y: root.top;
+        shape: WindowChrome.minimize;
+        label: "Minimise";
+        clicked => { Shell.command("window-minimize"); }
+    }
+    if WindowChrome.shown: CaptionButton {
+        x: root.step;
+        y: root.top;
+        shape: Shell.maximized ? WindowChrome.restore : WindowChrome.maximize;
+        label: Shell.maximized ? "Restore" : "Maximise";
+        clicked => { Shell.command("window-maximize"); }
+    }
+    if WindowChrome.shown: CaptionButton {
+        x: 2 * root.step;
+        y: root.top;
+        shape: WindowChrome.close;
+        label: "Close";
+        danger: true;
+        clicked => { Shell.command("window-close"); }
+    }
+}
+
+// Lies under a bar: dragging the empty part moves the window, a double click
+// maximises or restores it. Whatever sits on top keeps its own clicks.
+export component TitleDrag inherits Rectangle {
+    in property <bool> active: true;
+    private property <bool> on: root.active && Shell.csd;
+    WindowMoveArea {
+        enabled: root.on;
+        TouchArea {
+            enabled: root.on;
+            double-clicked => { Shell.command("window-maximize"); }
+        }
+    }
+}

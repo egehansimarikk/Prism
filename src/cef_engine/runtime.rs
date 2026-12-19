@@ -120,25 +120,40 @@ fn client() -> Result<reqwest::Client> {
         .context("failed to build HTTP client")
 }
 
+/// Ask for `url`. A failure names the address and, if the server answered, its HTTP status.
+async fn get(url: &str) -> Result<reqwest::Response> {
+    let response = match tokio::time::timeout(Duration::from_secs(30), client()?.get(url).send()).await {
+        Err(_) => bail!("{url} did not answer within 30 seconds."),
+        Ok(response) => response.map_err(reqwest::Error::without_url).with_context(|| format!("Could not reach {url}."))?,
+    };
+    let status = response.status();
+    if !status.is_success() {
+        bail!("{url} answered with HTTP status {status}.");
+    }
+    // A web server that falls back to its home page answers 200 for a file it does not have.
+    let kind = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    if kind.is_some_and(|kind| kind.starts_with("text/html")) {
+        bail!("{url} answered with a web page (HTTP status {status}) instead of the file, so the file is missing on the server.");
+    }
+    Ok(response)
+}
+
 /// What the server offers, checked against this Prism.
 pub async fn fetch_manifest(url: &str) -> Result<Manifest> {
-    let mut response = client()?
-        .get(url)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .context("Could not reach the server that has the runtime.")?;
-    if !response.status().is_success() {
-        bail!("The runtime server answered with status {}.", response.status());
-    }
+    let mut response = get(url).await?;
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.context("The runtime server stopped answering.")? {
+    loop {
+        let chunk = match tokio::time::timeout(Duration::from_secs(20), response.chunk()).await {
+            Err(_) => bail!("{url} stopped sending data."),
+            Ok(chunk) => chunk.map_err(reqwest::Error::without_url).with_context(|| format!("{url} stopped answering."))?,
+        };
+        let Some(chunk) = chunk else { break };
         body.extend_from_slice(&chunk);
         if body.len() > MAX_MANIFEST {
             bail!("The runtime's manifest is too large.");
         }
     }
-    let manifest: Manifest = serde_json::from_slice(&body).context("The runtime's manifest is not valid.")?;
+    let manifest: Manifest = serde_json::from_slice(&body).with_context(|| format!("The runtime's manifest at {url} is not valid."))?;
     manifest.check(url)?;
     Ok(manifest)
 }
@@ -180,13 +195,27 @@ struct State {
 
 impl State {
     fn load(root: &Path) -> Self {
-        fs::read(root.join("state.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        let path = root.join("state.json");
+        let read = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(anyhow::Error::from),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(err) => Err(err.into()),
+        };
+        read.unwrap_or_else(|err| {
+            eprintln!("prism: cannot read {}: {err:#}", path.display());
+            Self::default()
+        })
     }
 
-    fn save(&self, root: &Path) {
-        let written = serde_json::to_vec_pretty(self).map_err(anyhow::Error::from).and_then(|b| profiles::write_atomic(&root.join("state.json"), &b));
-        if let Err(err) = written {
-            eprintln!("prism: could not remember the runtime's state: {err:#}");
+    fn save(&self, root: &Path) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        profiles::write_atomic(&root.join("state.json"), &bytes).context("could not remember the runtime's state")
+    }
+
+    /// [`State::save`] where nobody can be told but the log.
+    fn save_or_log(&self, root: &Path) {
+        if let Err(err) = self.save(root) {
+            eprintln!("prism: {err:#}");
         }
     }
 
@@ -269,14 +298,19 @@ pub fn use_installed() {
     match prepare(&root, &mut state, &real) {
         Ok(copy) => {
             state.starting = Some(std::process::id());
-            state.save(&root);
-            let dir = copy.parent().map(Path::to_path_buf).unwrap_or_default();
-            let error = Command::new(&copy).args(std::env::args_os().skip(1)).env(ACTIVE, dir).env(REAL_EXE, &real).exec();
-            state.disable(format!("Prism could not start from it: {error}"));
+            // Without this note a start that crashes would be tried again for ever.
+            match state.save(&root) {
+                Ok(()) => {
+                    let dir = copy.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let error = Command::new(&copy).args(std::env::args_os().skip(1)).env(ACTIVE, dir).env(REAL_EXE, &real).exec();
+                    state.disable(format!("Prism could not start {}: {error}", copy.display()));
+                }
+                Err(err) => state.disable(format!("{err:#}")),
+            }
         }
         Err(err) => state.disable(format!("{err:#}")),
     }
-    state.save(&root);
+    state.save_or_log(&root);
     eprintln!("prism: the downloaded Chromium runtime is off: {}", state.failure.as_deref().unwrap_or_default());
 }
 
@@ -288,7 +322,7 @@ fn prepare(root: &Path, state: &mut State, real: &Path) -> Result<PathBuf> {
     {
         bail!("Prism stopped while it started with the runtime last time.");
     }
-    let Some(dir) = state.dir(root).filter(|d| complete(d)) else { bail!("The downloaded runtime is gone or incomplete.") };
+    let Some(dir) = state.dir(root).filter(|d| complete(d)) else { bail!("The downloaded runtime under {} is gone or incomplete.", root.display()) };
     // A Prism that moved on to another CEF release cannot use the one that was downloaded for the old one.
     let release = state.installed.as_ref().and_then(|i| i.version.split('+').next()).unwrap_or_default();
     if release != COMPILED {
@@ -318,8 +352,8 @@ fn ensure_copy(dir: &Path, real: &Path, state: &mut State) -> Result<()> {
     let placed = (|| {
         fs::copy(real, &tmp).with_context(|| format!("cannot copy {}", real.display()))?;
         // Written out before the rename, so a crash cannot leave an empty file under the real name.
-        File::open(&tmp).and_then(|file| file.sync_all()).context("cannot write the copy of Prism")?;
-        fs::rename(&tmp, &copy).context("cannot put the copy of Prism in place")
+        File::open(&tmp).and_then(|file| file.sync_all()).with_context(|| format!("cannot write {}", tmp.display()))?;
+        fs::rename(&tmp, &copy).with_context(|| format!("cannot replace {}", copy.display()))
     })();
     if let Err(err) = placed {
         let _ = fs::remove_file(&tmp);
@@ -351,7 +385,7 @@ fn verify(copy: &Path, dir: &Path) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("The runtime cannot be started.")?;
+        .with_context(|| format!("The runtime cannot be started: cannot run {}.", copy.display()))?;
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         match child.try_wait().context("The runtime cannot be checked.")? {
@@ -399,7 +433,7 @@ pub fn started() {
     let mut state = State::load(&root);
     if state.starting == Some(std::process::id()) {
         state.starting = None;
-        state.save(&root);
+        state.save_or_log(&root);
     }
 }
 
@@ -412,7 +446,7 @@ pub fn start_failed(error: &anyhow::Error) {
     let root = root();
     let mut state = State::load(&root);
     state.disable(format!("Chromium did not start with it: {error:#}"));
-    state.save(&root);
+    state.save_or_log(&root);
     let Some(real) = real_exe() else { return };
     eprintln!("prism: going back to the bundled Chromium: {error:#}");
     let _ = Command::new(real).args(std::env::args_os().skip(1)).env_remove(ACTIVE).env_remove(REAL_EXE).env(STOCK, "1").exec();
@@ -568,6 +602,7 @@ pub fn begin_install(runtime: &tokio::runtime::Handle) -> Result<()> {
             Ok(()) => JOB.set(Phase::Done),
             Err(_) if JOB.cancelled() => JOB.set(Phase::Cancelled),
             Err(err) => {
+                eprintln!("prism: could not install the H.264/AAC runtime: {err:#}");
                 *JOB.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{err:#}"));
                 JOB.set(Phase::Failed);
             }
@@ -592,7 +627,7 @@ async fn install(job: &Job, manifest_url: &str, root: &Path) -> Result<()> {
         fs::create_dir_all(root).with_context(|| format!("cannot create {}", root.display()))?;
         let needed = manifest.size_bytes.saturating_mul(4);
         if free_space(root).is_some_and(|free| free < needed) {
-            bail!("There is not enough free disk space ({} MB are needed).", needed >> 20);
+            bail!("There is not enough free disk space in {} ({} MB are needed).", root.display(), needed >> 20);
         }
         let part = root.join("download").join(format!("{}.zst", &manifest.sha256[..16]));
         download(job, &manifest, &part).await?;
@@ -636,15 +671,13 @@ async fn download(job: &Job, manifest: &Manifest, part: &Path) -> Result<()> {
 }
 
 async fn download_to(job: &Job, manifest: &Manifest, part: &Path) -> Result<()> {
-    let mut response = client()?.get(&manifest.url).send().await.context("Could not reach the server that has the runtime.")?;
-    if !response.status().is_success() {
-        bail!("The runtime server answered with status {}.", response.status());
-    }
+    let url = &manifest.url;
+    let mut response = get(url).await?;
     if manifest.url.starts_with("https:") && response.url().scheme() != "https" {
         bail!("The runtime server sent Prism to an address without encryption.");
     }
-    if response.content_length().is_some_and(|len| len != manifest.size_bytes) {
-        bail!("The runtime is not the size its manifest says.");
+    if let Some(len) = response.content_length().filter(|len| *len != manifest.size_bytes) {
+        bail!("{url} is {len} bytes, but its manifest says {}.", manifest.size_bytes);
     }
     let mut file = File::create(part).with_context(|| format!("cannot write {}", part.display()))?;
     let (mut hash, mut got) = (Sha256::new(), 0u64);
@@ -653,8 +686,8 @@ async fn download_to(job: &Job, manifest: &Manifest, part: &Path) -> Result<()> 
             bail!("Cancelled.");
         }
         let chunk = match tokio::time::timeout(Duration::from_secs(30), response.chunk()).await {
-            Err(_) => bail!("The runtime server stopped sending data."),
-            Ok(chunk) => chunk.context("The download was interrupted.")?,
+            Err(_) => bail!("{url} stopped sending data."),
+            Ok(chunk) => chunk.map_err(reqwest::Error::without_url).with_context(|| format!("The download of {url} was interrupted."))?,
         };
         let Some(chunk) = chunk else { break };
         got += chunk.len() as u64;
@@ -662,7 +695,7 @@ async fn download_to(job: &Job, manifest: &Manifest, part: &Path) -> Result<()> 
             bail!("The runtime is larger than its manifest says.");
         }
         hash.update(&chunk);
-        file.write_all(&chunk).context("cannot write the download")?;
+        file.write_all(&chunk).with_context(|| format!("cannot write {}", part.display()))?;
         job.done.store(got, Ordering::Release);
     }
     if got != manifest.size_bytes {
@@ -672,7 +705,7 @@ async fn download_to(job: &Job, manifest: &Manifest, part: &Path) -> Result<()> 
     if !sum.eq_ignore_ascii_case(&manifest.sha256) {
         bail!("The download does not match its checksum, so it was thrown away.");
     }
-    file.flush().context("cannot write the download")
+    file.flush().with_context(|| format!("cannot write {}", part.display()))
 }
 
 /// Unpack a verified archive into a new folder of its own and return it.
@@ -686,12 +719,14 @@ fn unpack(root: &Path, manifest: &Manifest, archive: &Path) -> Result<PathBuf> {
         extract(file, &tmp, MAX_UNPACKED, MAX_FILES)?;
         check_layout(&tmp)?;
         if !tmp.join("vk_swiftshader_icd.json").exists() {
-            fs::write(tmp.join("vk_swiftshader_icd.json"), SWIFTSHADER_ICD)?;
+            let icd = tmp.join("vk_swiftshader_icd.json");
+            fs::write(&icd, SWIFTSHADER_ICD).with_context(|| format!("cannot write {}", icd.display()))?;
         }
-        fs::write(tmp.join(COMPLETE), manifest.sha256.to_ascii_lowercase())?;
+        let mark = tmp.join(COMPLETE);
+        fs::write(&mark, manifest.sha256.to_ascii_lowercase()).with_context(|| format!("cannot write {}", mark.display()))?;
         let dest = root.join(&name);
         let _ = fs::remove_dir_all(&dest);
-        fs::rename(&tmp, &dest).context("cannot put the runtime in place")?;
+        fs::rename(&tmp, &dest).with_context(|| format!("cannot put the runtime in {}", dest.display()))?;
         Ok(dest)
     })();
     if result.is_err() {
@@ -717,7 +752,7 @@ fn extract(archive: impl Read, dest: &Path, max_bytes: u64, max_files: usize) ->
         }
         let target = dest.join(&relative);
         if kind.is_dir() {
-            fs::create_dir_all(&target)?;
+            fs::create_dir_all(&target).with_context(|| format!("cannot create {}", target.display()))?;
         } else if kind.is_file() {
             files += 1;
             bytes = bytes.saturating_add(entry.size());
@@ -725,7 +760,7 @@ fn extract(archive: impl Read, dest: &Path, max_bytes: u64, max_files: usize) ->
                 bail!("The runtime archive is larger than expected.");
             }
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+                fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
             }
             // Never setuid, never writable by others, whatever the archive says.
             let mode = if entry.header().mode().unwrap_or(0o644) & 0o111 != 0 { 0o755 } else { 0o644 };
@@ -771,7 +806,7 @@ fn activate(root: &Path, installed: Installed) -> Result<()> {
     state.verified = true;
     state.starting = None;
     state.failure = None;
-    state.save(root);
+    state.save(root)?;
     forget_unused(root, &state);
     Ok(())
 }
@@ -783,8 +818,7 @@ pub fn set_enabled(on: bool) -> Result<()> {
     if !on {
         state.enabled = false;
         state.failure = None;
-        state.save(&root);
-        return Ok(());
+        return state.save(&root);
     }
     let installed = state.installed.clone().filter(|i| complete(&root.join(&i.dir))).context("No runtime is installed.")?;
     activate(&root, installed)
@@ -801,11 +835,11 @@ pub fn remove() -> Result<()> {
     state.verified_lib_stamp = None;
     state.starting = None;
     state.failure = None;
-    state.save(&root);
+    state.save(&root)?;
     let running = active();
     for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
         if entry.path().is_dir() && running.as_deref() != Some(entry.path().as_path()) {
-            let _ = fs::remove_dir_all(entry.path());
+            fs::remove_dir_all(entry.path()).with_context(|| format!("cannot delete {}", entry.path().display()))?;
         }
     }
     Ok(())
@@ -940,8 +974,12 @@ mod tests {
         assert!(check_layout(dir.path()).is_err(), "an empty file does not count");
     }
 
-    /// A one-shot HTTP server that answers every request with `body`.
+    /// An HTTP server that answers every request with `body`.
     async fn serve(body: Vec<u8>) -> String {
+        serve_as("200 OK", "application/octet-stream", body).await
+    }
+
+    async fn serve_as(status: &'static str, kind: &'static str, body: Vec<u8>) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -951,7 +989,7 @@ mod tests {
                 tokio::spawn(async move {
                     let mut request = [0u8; 2048];
                     let _ = socket.read(&mut request).await;
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                     let _ = socket.write_all(head.as_bytes()).await;
                     let _ = socket.write_all(&body).await;
                 });
@@ -1000,6 +1038,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_that_does_not_deliver_is_named_with_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("runtime.zst");
+        for (status, kind, expected) in [
+            ("404 Not Found", "text/plain", "HTTP status 404 Not Found"),
+            ("503 Service Unavailable", "text/html", "HTTP status 503 Service Unavailable"),
+            // The single-page-app fallback that hid a missing archive behind a 200.
+            ("200 OK", "text/html; charset=utf-8", "web page (HTTP status 200 OK)"),
+        ] {
+            let url = serve_as(status, kind, b"<!doctype html>".to_vec()).await;
+            let m = offered(url.clone(), b"the real archive");
+            for err in [download(&Job::new(), &m, &part).await.unwrap_err(), fetch_manifest(&url).await.unwrap_err()] {
+                let text = format!("{err:#}");
+                assert!(text.contains(expected) && text.contains(&url), "{text}");
+            }
+            assert!(!part.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_target_that_cannot_be_written_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-folder");
+        fs::write(&file, b"").unwrap();
+        let part = file.join("runtime.zst");
+        let m = offered(serve(b"data".to_vec()).await, b"data");
+        let err = format!("{:#}", download(&Job::new(), &m, &part).await.unwrap_err());
+        assert!(err.contains(&file.display().to_string()), "{err}");
+        let err = format!("{:#}", State::default().save(&file).unwrap_err());
+        assert!(err.contains(&file.display().to_string()), "{err}");
+    }
+
+    #[test]
+    fn the_runtime_is_installed_in_prisms_data_folder() {
+        assert_eq!(root(), profiles::data_root().join("cef-runtime"));
+        if let Some(data) = dirs::data_dir() {
+            assert!(root().is_absolute() && root().starts_with(data.join("prism")));
+        }
+    }
+
+    /// Run after uploading a runtime: `cargo test published_runtime -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn the_published_runtime_is_there() {
+        let manifest = fetch_manifest(MANIFEST_URL).await.unwrap();
+        let response = get(&manifest.url).await.unwrap_or_else(|err| panic!("{err:#}"));
+        assert_eq!(response.content_length(), Some(manifest.size_bytes), "{}", manifest.url);
+    }
+
+    #[tokio::test]
     async fn a_cancelled_download_leaves_nothing() {
         let data = vec![1u8; 10_000];
         let m = offered(serve(data.clone()).await, &data);
@@ -1041,7 +1129,7 @@ mod tests {
     fn a_start_that_never_finished_switches_the_runtime_off() {
         let root = tempfile::tempdir().unwrap();
         let mut state = State { enabled: true, ..State::default() };
-        state.save(root.path());
+        state.save(root.path()).unwrap();
         assert!(State::load(root.path()).enabled);
 
         // A process that is gone and never said it started.

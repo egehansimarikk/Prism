@@ -151,6 +151,9 @@ pub struct Appearance {
     /// Tabs in a side panel instead of a strip.
     pub vertical_tabs: bool,
     pub vertical_tabs_width: u32,
+    /// Leave the title bar to the window system instead of drawing the window's
+    /// minimise, maximise and close buttons in the tab bar.
+    pub system_title_bar: bool,
 }
 
 /// Default weather city and its length cap.
@@ -172,6 +175,7 @@ impl Default for Appearance {
             newtab_weather_city: NEWTAB_WEATHER_CITY_DEFAULT.into(),
             vertical_tabs: false,
             vertical_tabs_width: 260,
+            system_title_bar: false,
         }
     }
 }

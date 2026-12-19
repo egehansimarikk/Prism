@@ -4,6 +4,24 @@ Each release's section is published as the notes of its GitHub Release by
 `.github/workflows/release.yml`, which looks for the heading `## [<version>]`
 of the pushed tag. Add the section before tagging.
 
+## [0.1.5] - 2026-12-19
+
+### Added
+
+- **Window buttons in the tab bar.** Prism now draws minimise, maximise/restore and close itself, in its own Material style, in place of the window system's title bar. Drag an empty part of the bar to move the window, double-click it to maximise or restore, and resize from the window's edges. With tabs at the side the buttons are in the toolbar, and installed web apps have them in their header. This is on by default; **Settings → Appearance → System title bar** brings the window system's title bar back.
+
+### Changed
+
+- **Full screen glides.** The tab bar, toolbar, bookmarks bar and side panel now slide away and fade when you enter full screen, and come back the same way. The page takes its final size at once instead of being resized on every frame of the animation.
+
+### Fixed
+
+- **F11 pressed twice quickly.** The window could end up in full screen with the toolbar showing, or the other way round, and the next F11 then did the opposite of what it should. Prism now asks the window system for one change at a time and applies your latest wish once it has answered.
+- **White flash while navigating with a dark theme.** A page on its way in could paint in the browser's own light colour scheme before the dark one reached it, on reload, Back, Forward, a link or a typed address. The old page now stays on screen until the new one has drawn in the dark scheme, for no longer than a fraction of a second.
+- **H.264 and AAC download errors that did not say what was wrong.** When the server is missing the archive and answers with its home page, Prism reported only that the runtime was not the size its manifest says. Errors now name the address and the HTTP status, and say when a web page came back instead of the file. Failures to write, unpack or delete name the path and the system's reason.
+- A download error stays on the settings card instead of vanishing with a notification, and is written to the log as well.
+- A runtime setting that could not be saved is now reported instead of looking like it worked, and Prism does not start from the runtime if it cannot note that it is trying.
+
 ## [0.1.4] - 2026-12-18
 
 ### Added

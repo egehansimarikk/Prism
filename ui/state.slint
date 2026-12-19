@@ -118,6 +118,12 @@ export global Shell {
     in-out property <string> tab-filter;
     in property <bool> compact;
 
+    // ---------------- Window ----------------
+    // Prism draws the window's buttons and the window system's frame is off.
+    in property <bool> csd;
+    // Follows the window; `app.slint` keeps it.
+    in-out property <bool> maximized;
+
     // ---------------- Panes ----------------
     in property <[Pane]> panes;
     in property <[Frame]> frames;

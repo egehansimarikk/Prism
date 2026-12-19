@@ -111,7 +111,7 @@ The Chromium in the released packages cannot play H.264 video or AAC audio. If y
 
 - It is off until you ask. Nothing is downloaded or changed otherwise, and **Turn off** and **Remove** put everything back.
 - The download comes from one fixed host, `koon-os.duckdns.org`, over https. A small manifest (`https://koon-os.duckdns.org/prism/cef/manifest.json`) names the file, its size and its SHA-256; Prism checks all three, refuses a build of another CEF release than the one it was built with, and unpacks only plain files. It is native code that runs inside the browser, so only turn it on if you trust that host.
-- It is installed under `~/.local/share/prism/cef-runtime/`, next to a copy of the Prism binary, and the copy is started from the next launch on. The copy has to answer `prism --version` before it is used; if Chromium does not start from it, Prism says so and goes back to the bundled one by itself. `PRISM_STOCK_CEF=1 prism` skips it for a single run.
+- It is installed under `$XDG_DATA_HOME/prism/cef-runtime/` (usually `~/.local/share/prism/cef-runtime/`), also on immutable systems, next to a copy of the Prism binary, and the copy is started from the next launch on. The copy has to answer `prism --version` before it is used; if Chromium does not start from it, Prism says so and goes back to the bundled one by itself. `PRISM_STOCK_CEF=1 prism` skips it for a single run.
 
 To publish a runtime of your own, build CEF with [`scripts/build-cef-proprietary.sh`](scripts/build-cef-proprietary.sh), pack it with [`scripts/pack-cef-runtime.sh`](scripts/pack-cef-runtime.sh) (which writes the archive and the `manifest.json` for it), and serve both from the host named in `MANIFEST_URL` in [`src/cef_engine/runtime.rs`](src/cef_engine/runtime.rs).
 
@@ -146,13 +146,13 @@ The release workflow is plain scripts you can run locally. `package-stage.sh` co
 
 ```sh
 scripts/package-stage.sh target/stage
-scripts/build-tarball.sh target/stage 0.1.4 dist     # portable .tar.gz
-scripts/build-deb.sh     target/stage 0.1.4 dist     # needs dpkg-deb
-scripts/build-rpm.sh     target/stage 0.1.4 dist     # needs rpmbuild
-scripts/build-arch.sh    dist/prism-0.1.4-linux-x86_64.tar.gz 0.1.4 dist   # needs makepkg (Arch)
+scripts/build-tarball.sh target/stage 0.1.5 dist     # portable .tar.gz
+scripts/build-deb.sh     target/stage 0.1.5 dist     # needs dpkg-deb
+scripts/build-rpm.sh     target/stage 0.1.5 dist     # needs rpmbuild
+scripts/build-arch.sh    dist/prism-0.1.5-linux-x86_64.tar.gz 0.1.5 dist   # needs makepkg (Arch)
 ```
 
-Pushing a tag such as `v0.1.4` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
+Pushing a tag such as `v0.1.5` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
 
 ## Privacy
 
