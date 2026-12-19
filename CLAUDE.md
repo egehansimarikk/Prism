@@ -69,6 +69,7 @@ HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and
 ### Getting code into web pages
 
 - `cef_engine/cdp.rs`: per-page DevTools session that registers Prism's content script (`extensions/content.js` ↔ `content.rs`, in an isolated world), userscripts and user styles (`extensions/userscripts/`).
+- `extensions/shim.js` ↔ `bridge.rs`: what installed extensions ask of Prism, over `prism-bridge://` (`prism://` is display-isolated, so they cannot fetch it). The caller is CEF's request initiator; custom schemes get no `Origin` header, and service workers' requests only reach the second request context made in `pages::register`. A changed shim reaches installed extensions through `crx::refresh` plus a disable/enable to re-register the worker.
 - `cef_engine/pipe.rs`: browser-wide DevTools over `--remote-debugging-pipe` (fds 3/4), the only way to load Chrome extensions at run time (`extensions/manager.rs`).
 - `hid/`: Prism's own `navigator.hid`, since CEF has no device chooser off screen.
 

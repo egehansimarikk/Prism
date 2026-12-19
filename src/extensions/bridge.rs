@@ -1,7 +1,7 @@
-//! `prism://bridge/…`: what `shim.js` inside an extension asks for.
+//! `prism-bridge://bridge/…`: what `shim.js` inside an extension asks for.
 //!
-//! Chromium sets the `Origin` header, so the caller is known; only installed
-//! and enabled extensions are answered.
+//! `origin` is the requesting origin as Chromium reports it to CEF, so a caller
+//! cannot choose it; only installed and enabled extensions are answered.
 
 use serde_json::{Value, json};
 

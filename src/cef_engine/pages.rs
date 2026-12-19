@@ -4,8 +4,11 @@
 //! everything is same-origin. Three things keep web pages out: the scheme is
 //! display-isolated (the web cannot link to or embed it), API calls must come
 //! from a `prism://` frame, and they must carry a token that only the served
-//! pages contain. The one call open to others is `prism://bridge/`, which
-//! answers installed extensions only (see `extensions::bridge`).
+//! pages contain.
+//!
+//! Extensions cannot use this scheme: Chromium does not let another origin fetch
+//! from a display-isolated one. Their calls go to `prism-bridge://bridge/`, which
+//! is not isolated and answers installed extensions only (see `extensions::bridge`).
 
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +20,8 @@ use super::text;
 use crate::services;
 
 pub const SCHEME: &str = "prism";
+/// Must match `shim.js` and the CSP source in `crx.rs`.
+pub const BRIDGE_SCHEME: &str = "prism-bridge";
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
                    connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -50,6 +55,12 @@ pub fn split(url: &str) -> Option<(String, String)> {
     let rest = rest.split(['?', '#']).next()?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     Some((host.to_ascii_lowercase(), path.to_string()))
+}
+
+/// The call of a `prism-bridge://bridge/<call>` address.
+fn bridge_call(url: &str) -> Option<String> {
+    let rest = url.strip_prefix(BRIDGE_SCHEME)?.strip_prefix("://bridge/")?;
+    Some(rest.split(['?', '#']).next().unwrap_or_default().to_string())
 }
 
 pub fn query(url: &str, key: &str) -> Option<String> {
@@ -180,12 +191,9 @@ wrap_scheme_handler_factory! {
         ) -> Option<ResourceHandler> {
             let request = request?;
             let url = text(request.url());
+            // `prism-bridge://` is answered in `bridge_requests`, where the caller is known.
             let (host, path) = split(&url)?;
             let header = |name: &str| text(request.header_by_name(Some(&name.into())));
-            if host == "bridge" {
-                let (origin, body) = (header("Origin"), post_body(request));
-                return Some(respond_later(move || crate::extensions::bridge::answer(&origin, &path, &body)));
-            }
             if let Some(call) = path.strip_prefix("api/") {
                 let frame_url = frame.map(|f| text(f.url()));
                 let trusted = trusted_caller(frame_url.as_deref(), &header("X-Prism-Token"), &services::get().token);
@@ -200,10 +208,79 @@ wrap_scheme_handler_factory! {
     }
 }
 
-pub fn register() {
-    if register_scheme_handler_factory(Some(&SCHEME.into()), None, Some(&mut Factory::new())) != 1 {
-        eprintln!("prism: the prism:// pages could not be registered");
+wrap_resource_request_handler! {
+    struct Bridge {
+        origin: String,
     }
+
+    impl ResourceRequestHandler {
+        // The default answer is "cancel".
+        fn on_before_resource_load(
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            ReturnValue::CONTINUE
+        }
+
+        fn resource_handler(
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let request = request?;
+            let call = bridge_call(&text(request.url()))?;
+            let (origin, body) = (self.origin.clone(), post_body(request));
+            Some(respond_later(move || crate::extensions::bridge::answer(&origin, &call, &body)))
+        }
+    }
+}
+
+/// The handler for a `prism-bridge://` request. It is chosen here and not by the
+/// scheme factory, because Chromium tells only request handlers who is asking:
+/// a custom scheme gets no `Origin` header.
+pub fn bridge_requests(request: Option<&mut Request>, initiator: Option<&CefString>) -> Option<ResourceRequestHandler> {
+    bridge_call(&text(request?.url()))?;
+    // Anyone else gets a network error, so that web pages learn nothing from trying.
+    let origin = initiator?.to_string();
+    if !origin.starts_with("chrome-extension://") {
+        return None;
+    }
+    Some(Bridge::new(origin.trim_end_matches('/').to_string()))
+}
+
+// Requests of no page, such as those of an extension's service worker.
+wrap_request_context_handler! {
+    struct WorkerRequests;
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>,
+            _is_navigation: i32, _is_download: i32, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            bridge_requests(request, request_initiator)
+        }
+    }
+}
+
+/// CEF hands a worker's requests to a handler of "a context sharing the same storage".
+/// The global context cannot be given one, so this second context exists to carry it.
+static WORKERS: Mutex<Option<RequestContext>> = Mutex::new(None);
+
+/// Before `cef::shutdown`, which wants every CEF object released.
+pub fn release() {
+    *lock(&WORKERS) = None;
+}
+
+pub fn register() {
+    for scheme in [SCHEME, BRIDGE_SCHEME] {
+        if register_scheme_handler_factory(Some(&scheme.into()), None, Some(&mut Factory::new())) != 1 {
+            eprintln!("prism: the {scheme}:// addresses could not be registered");
+        }
+    }
+    let mut global = request_context_get_global_context();
+    let shared = request_context_cef_create_context_shared(global.as_mut(), Some(&mut WorkerRequests::new()));
+    if shared.is_none() {
+        eprintln!("prism: extensions cannot reach Prism from the background");
+    }
+    *lock(&WORKERS) = shared;
 }
 
 #[cfg(test)]
@@ -219,6 +296,14 @@ mod tests {
         assert!(!trusted_caller(Some("prism://newtab/"), "", "abc"));
         assert!(!trusted_caller(Some("prism://newtab/"), "abd", "abc"));
         assert!(!trusted_caller(Some("prism://newtab/"), "", ""));
+    }
+
+    #[test]
+    fn extensions_have_a_scheme_of_their_own() {
+        assert_eq!(bridge_call("prism-bridge://bridge/tabs?x#y").as_deref(), Some("tabs"));
+        assert_eq!(bridge_call("prism://bridge/tabs"), None);
+        assert_eq!(bridge_call("prism-bridge://settings/api/save"), None);
+        assert_eq!(split("prism-bridge://bridge/tabs"), None);
     }
 
     #[test]

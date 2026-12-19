@@ -9,7 +9,7 @@
   var HELPER = "__HELPER__";
 
   function call(method, body) {
-    return fetch("prism://bridge/" + method, { method: "POST", body: JSON.stringify(body || {}) })
+    return fetch("prism-bridge://bridge/" + method, { method: "POST", body: JSON.stringify(body || {}) })
       .then(function (r) { return r.json(); })
       .then(function (r) { if (r.error) throw new Error(r.error); return r.result; });
   }
@@ -94,6 +94,13 @@
   });
 
   replace(api.runtime, "openOptionsPage", function () { return call("options"); });
+
+  // Chromium would open the uninstall page in a window of its own, outside
+  // Prism. None is kept; an address set earlier is cleared.
+  var setUninstallURL = api.runtime.setUninstallURL;
+  replace(api.runtime, "setUninstallURL", function () {
+    return Promise.resolve(setUninstallURL.call(api.runtime, "")).catch(function () {});
+  });
 
   var action = api.action;
   if (action) {

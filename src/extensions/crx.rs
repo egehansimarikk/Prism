@@ -19,6 +19,8 @@ const MAX_FILES: usize = 50_000;
 
 pub const SHIM: &str = "prism-shim.js";
 const SHIM_SOURCE: &str = include_str!("shim.js");
+/// How the shim's requests are named in a content security policy.
+const BRIDGE_SOURCE: &str = "prism-bridge:";
 
 pub struct Package<'a> {
     pub public_key: Vec<u8>,
@@ -188,12 +190,7 @@ pub fn adapt(dir: &Path, public_key: &[u8]) -> Result<()> {
         bail!("this extension was made for old browsers (Manifest V2); Chromium no longer runs those");
     }
     manifest["key"] = STANDARD.encode(public_key).into();
-    if let Some(csp) = manifest.pointer_mut("/content_security_policy/extension_pages")
-        && let Some(text) = csp.as_str()
-        && text.contains("connect-src")
-    {
-        *csp = text.replacen("connect-src", "connect-src prism:", 1).into();
-    }
+    allow_bridge(&mut manifest);
     // The helper's messages (tab events, button clicks) must be let in.
     if let Some(connectable) = manifest.get_mut("externally_connectable").and_then(Value::as_object_mut)
         && let Some(ids) = connectable.entry("ids").or_insert_with(|| json!([])).as_array_mut()
@@ -201,7 +198,7 @@ pub fn adapt(dir: &Path, public_key: &[u8]) -> Result<()> {
     {
         ids.push(super::manager::HELPER_ID.into());
     }
-    std::fs::write(dir.join(SHIM), SHIM_SOURCE.replace("__HELPER__", super::manager::HELPER_ID))?;
+    std::fs::write(dir.join(SHIM), shim())?;
     if let Some(worker) = manifest.pointer("/background/service_worker").and_then(Value::as_str).map(String::from) {
         let relative = worker.trim_start_matches(['/', '.']);
         let original = Path::new(relative);
@@ -217,6 +214,49 @@ pub fn adapt(dir: &Path, public_key: &[u8]) -> Result<()> {
     add_to_pages(dir)?;
     std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
     Ok(())
+}
+
+fn shim() -> String {
+    SHIM_SOURCE.replace("__HELPER__", super::manager::HELPER_ID)
+}
+
+/// Let the shim's requests through the extension's content security policy.
+/// True if the manifest changed.
+fn allow_bridge(manifest: &mut Value) -> bool {
+    let Some(csp) = manifest.pointer_mut("/content_security_policy/extension_pages") else { return false };
+    let Some(text) = csp.as_str().filter(|t| !t.contains(BRIDGE_SOURCE)) else { return false };
+    let directive = |name: &str| {
+        text.split(';').map(str::trim).find_map(|d| d.strip_prefix(name).filter(|v| v.is_empty() || v.starts_with(' ')))
+    };
+    let allowed = if directive("connect-src").is_some() {
+        text.replacen("connect-src", &format!("connect-src {BRIDGE_SOURCE}"), 1)
+    } else if let Some(fallback) = directive("default-src") {
+        // Without `connect-src`, requests follow `default-src`.
+        let sources: String = fallback.split_whitespace().filter(|s| *s != "'none'").map(|s| format!(" {s}")).collect();
+        format!("{}; connect-src{sources} {BRIDGE_SOURCE}", text.trim_end_matches([';', ' ']))
+    } else {
+        return false;
+    };
+    *csp = allowed.into();
+    true
+}
+
+/// Bring the changes [`adapt`] once made to an installed extension up to date,
+/// so that a newer Prism's shim reaches it. True if a file changed.
+pub fn refresh(dir: &Path) -> Result<bool> {
+    let path = dir.join(SHIM);
+    let Ok(old) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let new = shim();
+    let stale = old != new;
+    if stale {
+        std::fs::write(&path, new)?;
+    }
+    let mut manifest = read_manifest(dir)?;
+    let blocked = allow_bridge(&mut manifest);
+    if blocked {
+        std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
+    }
+    Ok(stale || blocked)
 }
 
 fn add_to_pages(dir: &Path) -> Result<()> {
@@ -438,12 +478,41 @@ pub(super) mod tests {
         assert_eq!(id_of(&STANDARD.decode(changed["key"].as_str().unwrap()).unwrap()), id);
         assert_eq!(changed["background"]["service_worker"], "bg/prism-worker.js");
         assert_eq!(std::fs::read_to_string(target.join("bg/prism-worker.js")).unwrap(), "import \"/prism-shim.js\";\nimport \"./main.js\";\n");
-        assert!(changed["content_security_policy"]["extension_pages"].as_str().unwrap().contains("connect-src prism: https://api.test"));
+        assert!(changed["content_security_policy"]["extension_pages"].as_str().unwrap().contains("connect-src prism-bridge: https://api.test"));
         let popup = std::fs::read_to_string(target.join("popup.html")).unwrap();
         assert!(popup.starts_with("<!doctype html><html><script src=\"/prism-shim.js\"></script><header>"), "{popup}");
         let info = info(&target).unwrap();
         assert_eq!((info.name.as_str(), info.version.as_str(), info.popup.as_deref()), ("My App", "1.2", Some("popup.html")));
         assert!(info.icon.unwrap().ends_with("i128.png"));
+    }
+
+    #[test]
+    fn the_policy_lets_the_shim_through() {
+        let patched = |csp: &str| {
+            let mut manifest = json!({ "content_security_policy": { "extension_pages": csp } });
+            let changed = allow_bridge(&mut manifest);
+            (changed, manifest["content_security_policy"]["extension_pages"].as_str().unwrap().to_string())
+        };
+        assert_eq!(patched("connect-src *").1, "connect-src prism-bridge: *");
+        assert_eq!(patched("default-src 'none'; script-src 'self';").1, "default-src 'none'; script-src 'self'; connect-src prism-bridge:");
+        assert_eq!(patched("default-src 'self'").1, "default-src 'self'; connect-src 'self' prism-bridge:");
+        assert!(!patched("script-src 'self'").0, "nothing restricts requests");
+        assert!(!patched("connect-src prism-bridge: *").0, "already done");
+    }
+
+    #[test]
+    fn an_installed_extension_gets_the_newer_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = r#"{"content_security_policy":{"extension_pages":"connect-src prism: *"}}"#;
+        std::fs::write(dir.path().join("manifest.json"), manifest).unwrap();
+        assert!(!refresh(dir.path()).unwrap());
+        assert!(!dir.path().join(SHIM).exists(), "a folder Prism did not adapt is left alone");
+        std::fs::write(dir.path().join(SHIM), "old").unwrap();
+        assert!(refresh(dir.path()).unwrap());
+        assert!(!refresh(dir.path()).unwrap(), "nothing left to change");
+        assert_eq!(std::fs::read_to_string(dir.path().join(SHIM)).unwrap(), shim());
+        let csp = read_manifest(dir.path()).unwrap()["content_security_policy"]["extension_pages"].clone();
+        assert_eq!(csp, "connect-src prism-bridge: prism: *");
     }
 
     #[test]

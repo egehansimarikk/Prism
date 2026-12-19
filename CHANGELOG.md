@@ -4,6 +4,18 @@ Each release's section is published as the notes of its GitHub Release by
 `.github/workflows/release.yml`, which looks for the heading `## [<version>]`
 of the pushed tag. Add the section before tagging.
 
+## [0.1.6] - 2026-12-19
+
+### Changed
+
+- **Extensions' uninstall pages are no longer shown.** A page an extension asked to have opened when it is removed is cleared before Prism removes it.
+- **Extensions can open tabs.** Now that they can reach Prism (see below), a welcome page that an extension opens when it is added appears as an ordinary Prism tab.
+
+### Fixed
+
+- **Extension pop-ups stuck on “Loading”.** The link extensions use to ask Prism about tabs and windows never worked, so a pop-up that waits for that answer, such as Dark Reader's, never finished loading. Extensions you already have are repaired the next time Prism starts, and keep their settings.
+- **A separate Chromium window when removing an extension.** Removing an extension that had asked for an uninstall page opened that page in a window of Chromium's own, outside Prism.
+
 ## [0.1.5] - 2026-12-19
 
 ### Added

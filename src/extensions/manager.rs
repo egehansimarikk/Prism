@@ -180,27 +180,59 @@ impl Manager {
         if let Err(err) = self.ensure_helper() {
             eprintln!("prism: the extension helper did not start: {err:#}");
         }
+        let mut changed = Vec::new();
         for record in records {
-            let entry = self.open(record);
-            self.lock().push(entry);
+            // Only what Prism itself unpacked; a developer's folder is left as it is.
+            if record.source == "store" {
+                match crx::refresh(Path::new(&record.dir)) {
+                    Ok(true) => changed.push(record.id.clone()),
+                    Ok(false) => {}
+                    Err(err) => eprintln!("prism: {} was not brought up to date: {err:#}", record.name),
+                }
+            }
+            self.open(record);
+        }
+        for id in changed {
+            if let Err(err) = services::get().runtime.block_on(self.renew_worker(&id)) {
+                eprintln!("prism: the extension {id} may still run its old background script: {err:#}");
+            }
         }
         crate::app::on_ui_thread(|app| app.extensions_changed());
     }
 
+    /// List an extension and load it if it is enabled.
     fn open(&self, record: ChromeExtensionRecord) -> Entry {
         let dir = PathBuf::from(&record.dir);
         let (info, mut error) = match crx::info(&dir) {
             Ok(info) => (info, None),
             Err(err) => (Info { name: record.name.clone(), ..Info::default() }, Some(format!("{err:#}"))),
         };
-        let mut loaded = false;
-        if record.enabled && error.is_none() {
-            match load(&dir) {
-                Ok(_) => loaded = true,
-                Err(err) => error = Some(format!("{err:#}")),
+        let id = record.id.clone();
+        let wanted = record.enabled && error.is_none();
+        let mut entry = Entry { record, info, loaded: false, error: error.take(), badge: String::new(), popup: None, listens: HashSet::new() };
+        // Listed before loading: the worker calls the bridge as soon as it starts,
+        // and an unknown caller is turned away.
+        self.put(entry.clone());
+        if wanted {
+            let result = load(&dir);
+            let mut entries = self.lock();
+            if let Some(listed) = entries.iter_mut().find(|e| e.record.id == id) {
+                match result {
+                    Ok(_) => listed.loaded = true,
+                    Err(err) => listed.error = Some(format!("{err:#}")),
+                }
+                entry = listed.clone();
             }
         }
-        Entry { record, info, loaded, error, badge: String::new(), popup: None, listens: HashSet::new() }
+        entry
+    }
+
+    fn put(&self, entry: Entry) {
+        let mut entries = self.lock();
+        match entries.iter_mut().find(|e| e.record.id == entry.record.id) {
+            Some(listed) => *listed = entry,
+            None => entries.push(entry),
+        }
     }
 
     /// Close the helper page before the engine shuts down.
@@ -228,6 +260,19 @@ impl Manager {
         let view = View::open(ViewKind::ExtensionPopup, &format!("chrome-extension://{HELPER_ID}/host.html"), geometry, 0);
         view.set_visible(false);
         *helper = Some(view);
+        Ok(())
+    }
+
+    /// Chromium keeps a service worker's script and security policy from when it
+    /// was registered. Switching the extension off and on registers it anew and
+    /// keeps its data.
+    async fn renew_worker(&self, id: &str) -> Result<()> {
+        if !self.get(id).is_some_and(|e| e.loaded) {
+            return Ok(()); // A disabled one is registered anew when it is enabled.
+        }
+        self.ask_helper(format!("setEnabled({}, false)", json!(id))).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.ask_helper(format!("setEnabled({}, true)", json!(id))).await?;
         Ok(())
     }
 
@@ -309,21 +354,21 @@ impl Manager {
             pinned: true,
             installed_at: now(),
         };
+        let before = self.get(id);
         let entry = tokio::task::spawn_blocking(move || -> Result<Entry> {
             self.ensure_helper()?;
             Ok(self.open(record))
         })
         .await??;
         if let Some(error) = &entry.error {
+            match before {
+                Some(old) => self.put(old),
+                None => self.lock().retain(|e| e.record.id != id),
+            }
             bail!("{error}");
         }
         db().put_chrome_extension(&entry.record)?;
         let name = entry.record.name.clone();
-        {
-            let mut entries = self.lock();
-            entries.retain(|e| e.record.id != id);
-            entries.push(entry);
-        }
         self.number_tabs();
         crate::app::on_ui_thread(move |app| {
             app.extensions_changed();
@@ -373,18 +418,18 @@ impl Manager {
     pub async fn remove(&'static self, id: &str) -> Result<()> {
         let _one = self.work.lock().await;
         let entry = self.get(id).context("the extension is not installed")?;
-        let owned = id.to_string();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            if !entry.loaded && entry.error.is_none() {
+        if entry.error.is_none() {
+            if !entry.loaded {
                 // Chromium only erases the data of extensions it knows.
-                load(Path::new(&entry.record.dir))?;
+                let dir = PathBuf::from(&entry.record.dir);
+                tokio::task::spawn_blocking(move || load(&dir)).await??;
             }
-            if entry.error.is_none() {
-                pipe::call("Extensions.uninstall", json!({ "id": owned }))?;
+            if let Err(err) = self.forget_uninstall_url(&entry).await {
+                eprintln!("prism: {} may open a page as it goes: {err:#}", entry.record.name);
             }
-            Ok(())
-        })
-        .await??;
+            let owned = id.to_string();
+            tokio::task::spawn_blocking(move || pipe::call("Extensions.uninstall", json!({ "id": owned }))).await??;
+        }
         db().delete_chrome_extension(id)?;
         self.lock().retain(|e| e.record.id != id);
         let folder = self.dir.join(id);
@@ -393,6 +438,35 @@ impl Manager {
         }
         crate::app::on_ui_thread(|app| app.extensions_changed());
         Ok(())
+    }
+
+    /// Clear `runtime.setUninstallURL`. Chromium would open that page in a window
+    /// of its own, outside Prism. Only the extension itself may clear it, so one
+    /// of its files is opened out of sight: the manifest, which runs no code.
+    async fn forget_uninstall_url(&'static self, entry: &Entry) -> Result<()> {
+        // A disabled extension's files cannot be opened, yet its page would be.
+        // Switched on whatever Prism believes: Chromium can disable one itself.
+        tokio::task::spawn_blocking(move || self.ensure_helper()).await??;
+        self.ask_helper(format!("setEnabled({}, true)", json!(entry.record.id))).await?;
+        let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
+        let url = entry.url("manifest.json");
+        let view = View::open(ViewKind::ExtensionPopup, &url, geometry, 0);
+        view.set_visible(false);
+        let ready = "location.protocol === 'chrome-extension:' && typeof chrome?.runtime?.setUninstallURL === 'function'";
+        let mut result = Err(anyhow::anyhow!("its page did not open"));
+        for attempt in 1..=50 {
+            // One asked for while the extension was still switching on is refused for good.
+            if attempt % 10 == 0 {
+                view.load(&url);
+            }
+            if evaluate(&view, ready.into()).await.is_ok_and(|v| v == true) {
+                result = evaluate(&view, "chrome.runtime.setUninstallURL('').then(() => true)".into()).await.map(drop);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        view.close();
+        result
     }
 
     /// Bring store extensions up to date. New versions start with the next

@@ -515,10 +515,10 @@ wrap_request_handler! {
         }
 
         fn resource_request_handler(
-            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>,
-            _is_navigation: i32, _is_download: i32, _request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>,
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>,
+            _is_navigation: i32, _is_download: i32, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>,
         ) -> Option<ResourceRequestHandler> {
-            Some(Resources::new(self.view.clone()))
+            super::pages::bridge_requests(request, request_initiator).or_else(|| Some(Resources::new(self.view.clone())))
         }
 
         fn auth_credentials(

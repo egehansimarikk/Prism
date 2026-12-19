@@ -111,16 +111,17 @@ wrap_app! {
         // Runs in every process, so renderers treat prism:// as a secure, isolated origin.
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             let Some(registrar) = registrar else { return };
-            let options = [
+            let options = |list: &[SchemeOptions]| list.iter().fold(0, |acc, o| acc | *o.as_ref() as i32);
+            let shared = options(&[
                 SchemeOptions::STANDARD,
                 SchemeOptions::SECURE,
                 SchemeOptions::CORS_ENABLED,
                 SchemeOptions::FETCH_ENABLED,
-                SchemeOptions::DISPLAY_ISOLATED,
-            ]
-            .iter()
-            .fold(0, |acc, o| acc | *o.as_ref() as i32);
-            registrar.add_custom_scheme(Some(&pages::SCHEME.into()), options);
+            ]);
+            let isolated = shared | options(&[SchemeOptions::DISPLAY_ISOLATED]);
+            registrar.add_custom_scheme(Some(&pages::SCHEME.into()), isolated);
+            // Extensions fetch from this one, which isolation would forbid; it checks who asks.
+            registrar.add_custom_scheme(Some(&pages::BRIDGE_SCHEME.into()), shared);
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
