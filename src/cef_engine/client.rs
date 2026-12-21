@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use cef::*;
 
-use super::history;
+use super::{certs, history};
 use super::view::{View, ViewId, browser_settings, lock};
 use super::{emit, hardware_failed, opt_text, text};
 use crate::system::file_drag::dnd_log;
@@ -43,7 +43,6 @@ pub enum Question {
     Dialog { kind: DialogKind, origin: String, message: String, default: String, callback: JsdialogCallback },
     Permission { origin: String, what: Vec<&'static str>, callback: PermissionPromptCallback },
     Media { origin: String, camera: bool, microphone: bool, requested: u32, callback: MediaAccessCallback },
-    Certificate { url: String, error: String, issuer: String, callback: Callback },
     Login { host: String, realm: String, callback: AuthCallback },
 }
 
@@ -435,21 +434,37 @@ wrap_load_handler! {
         }
 
         fn on_load_error(
-            &self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _error_code: Errorcode,
+            &self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, error_code: Errorcode,
             _error_text: Option<&CefString>, failed_url: Option<&CefString>,
         ) {
-            if frame.is_some_and(|f| f.is_main() == 1) {
-                self.view.undo_upgrade(&opt_text(failed_url));
+            let Some(frame) = frame.filter(|f| f.is_main() == 1) else { return };
+            let failed = opt_text(failed_url);
+            let code = cef::sys::cef_errorcode_t::from(error_code) as i32;
+            if !certs::is_certificate_error(code) {
+                self.view.undo_upgrade(&failed, false);
+                return;
             }
+            // The https upgrade was already taken back in `on_certificate_error`.
+            if lock(&self.view.undone_upgrade).take().as_deref() == Some(failed.as_str()) {
+                return;
+            }
+            // Without a number, Chromium refused on its own (a site that insists on a valid
+            // certificate): there is nothing to continue to.
+            let id = certs::refused_for(self.view.id, &failed).unwrap_or_else(|| certs::refuse(self.view.id, &failed, code, None, String::new(), 0));
+            frame.load_url(Some(&certs::page_address(id, &failed).as_str().into()));
         }
     }
 }
 
 impl View {
     /// The https version of a page failed: go back to http and remember the host.
-    pub(super) fn undo_upgrade(&self, failed: &str) {
+    pub(super) fn undo_upgrade(&self, failed: &str, certificate: bool) {
         let Some(original) = lock(&self.upgraded_from).take() else { return };
         if services::host_of(&original) == services::host_of(failed) {
+            if certificate {
+                // The load error of this very address follows; it must not open the warning page.
+                *lock(&self.undone_upgrade) = Some(failed.to_string());
+            }
             services::get().sites.allow_http(&original);
             self.load(&original);
         }
@@ -493,7 +508,7 @@ wrap_request_handler! {
                     // A firewalled port 443 never answers; do not let the user wait for the TCP timeout.
                     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
                     if lock(&view.upgraded_from).as_deref() == Some(url.as_str()) {
-                        view.undo_upgrade(&url);
+                        view.undo_upgrade(&url, false);
                     }
                 });
                 return 1;
@@ -533,25 +548,29 @@ wrap_request_handler! {
             1
         }
 
+        // Never accepts on its own: the load is cancelled, `on_load_error` shows the page that explains
+        // it, and only a certificate the user chose to continue to (see `certs`) passes here.
         fn on_certificate_error(
             &self, _browser: Option<&mut Browser>, cert_error: Errorcode, request_url: Option<&CefString>,
             ssl_info: Option<&mut Sslinfo>, callback: Option<&mut Callback>,
         ) -> i32 {
             let Some(callback) = callback else { return 0 };
             let url = opt_text(request_url);
+            let code = cef::sys::cef_errorcode_t::from(cert_error) as i32;
             if lock(&self.view.upgraded_from).is_some() {
                 // Only Prism asked for https here; quietly return to what the user asked for.
-                self.view.undo_upgrade(&url);
+                self.view.undo_upgrade(&url, true);
                 return 0;
             }
-            let issuer = ssl_info
-                .and_then(|i| i.x509_certificate())
-                .and_then(|c| c.issuer())
-                .map(|i| text(i.display_name()))
-                .unwrap_or_default();
-            let error = format!("{cert_error:?}").trim_start_matches("ERR_").replace('_', " ").to_lowercase();
-            emit(EngineEvent::Ask { view: self.view.id, question: Question::Certificate { url, error, issuer, callback: callback.clone() } });
-            1
+            let details = ssl_info.and_then(|i| i.x509_certificate()).map(|c| certs::describe(&c));
+            let fingerprint = details.as_ref().map(|d| d.sha256.clone()).unwrap_or_default();
+            if certs::is_allowed(&url, &fingerprint) {
+                callback.cont();
+                return 1;
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            certs::refuse(self.view.id, &url, code, details, fingerprint, now);
+            0
         }
 
         fn on_render_process_terminated(

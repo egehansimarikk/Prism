@@ -966,9 +966,11 @@ impl App {
         let focused = ids.iter().position(|id| *id == strip.active).unwrap_or(0) as i32;
         let shell = self.shell();
         if let Some(tab) = strip.active_tab() {
-            let url = tab.url.as_str();
+            let shown = address::shown(&tab.url);
+            let url = &*shown;
             let web = url.starts_with("http://") || url.starts_with("https://");
-            let certificate_ok = tab.certificate.as_ref().is_none_or(|c| c.valid);
+            // The warning page stands for a site whose certificate is refused, even before its details arrive.
+            let certificate_ok = tab.certificate.as_ref().is_none_or(|c| c.valid) && !tab.url.starts_with("prism://certerror/");
             let blocked = tab.view.as_ref().map_or(0, |v| v.blocked.load(std::sync::atomic::Ordering::Relaxed));
             let zoom = self.services.sites.zoom(url, self.services.config().appearance.default_zoom);
             if !self.ui.get_omnibox_focused() {

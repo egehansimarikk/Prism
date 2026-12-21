@@ -72,6 +72,7 @@ export struct DownloadRow { id: int, name: string, detail: string, state: string
 // `position` and `duration` are seconds; a duration of 0 cannot be sought. `art` is the
 // picture's address, which tells whether the images are still the right ones.
 export struct MediaRow { view: int, title: string, artist: string, playing: bool, next: bool, previous: bool, position: float, duration: float, live: bool, art: string, has-art: bool, thumb: image, backdrop: image }
+export struct DetailRow { label: string, value: string }
 export struct PermissionRow { key: string, label: string, value: int }
 export struct ProfileRow { id: string, name: string, avatar: string, color: color, picture: image, has-picture: bool, current: bool }
 export struct MenuRow { id: string, text: string, icon: string, trailing: string, enabled: bool, separator: bool, checked: bool }
@@ -188,8 +189,11 @@ export global Shell {
 
     in property <string> site-host;
     in property <string> site-security;
-    in property <string> site-issuer;
-    in property <string> site-expiry;
+    // "Secure", "Not secure", "Invalid certificate"…; the level is 0 neutral, 1 secure, 2 not secure, 3 invalid.
+    in property <string> site-status;
+    in property <int> site-level;
+    in property <[DetailRow]> site-certificate;
+    in property <string> site-fingerprint;
     in property <[PermissionRow]> permissions;
     in property <[MenuRow]> site-scripts;
 

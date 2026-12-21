@@ -103,7 +103,7 @@ Use `--prefix DIR` with either script to pick another location. Your profiles li
 
 ### Runtime requirements
 
-An x86_64 Linux system with glibc 2.35 or newer, and either Wayland or X11. The `.deb` and `.rpm` packages pull in everything Chromium needs (NSS, GBM, ALSA, GTK-free accessibility libraries and so on). For the tarball, install the same libraries yourself. An XDG desktop portal (`xdg-desktop-portal` plus the backend for your desktop) provides the file dialogs.
+An x86_64 Linux system with glibc 2.35 or newer, and either Wayland or X11. The `.deb` and `.rpm` packages pull in everything Chromium needs (NSS, GBM, ALSA, GTK-free accessibility libraries and so on). For the tarball, install the same libraries yourself, plus `certutil` (`libnss3-tools`, `nss-tools` or `nss`) if you want to manage certificates; Settings → Certificates can install it for you. An XDG desktop portal (`xdg-desktop-portal` plus the backend for your desktop) provides the file dialogs.
 
 ## H.264 and AAC (optional)
 
@@ -146,13 +146,13 @@ The release workflow is plain scripts you can run locally. `package-stage.sh` co
 
 ```sh
 scripts/package-stage.sh target/stage
-scripts/build-tarball.sh target/stage 0.1.6 dist     # portable .tar.gz
-scripts/build-deb.sh     target/stage 0.1.6 dist     # needs dpkg-deb
-scripts/build-rpm.sh     target/stage 0.1.6 dist     # needs rpmbuild
-scripts/build-arch.sh    dist/prism-0.1.6-linux-x86_64.tar.gz 0.1.6 dist   # needs makepkg (Arch)
+scripts/build-tarball.sh target/stage 0.1.7 dist     # portable .tar.gz
+scripts/build-deb.sh     target/stage 0.1.7 dist     # needs dpkg-deb
+scripts/build-rpm.sh     target/stage 0.1.7 dist     # needs rpmbuild
+scripts/build-arch.sh    dist/prism-0.1.7-linux-x86_64.tar.gz 0.1.7 dist   # needs makepkg (Arch)
 ```
 
-Pushing a tag such as `v0.1.6` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
+Pushing a tag such as `v0.1.7` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds all four formats and publishes them as a GitHub Release.
 
 ## Privacy
 

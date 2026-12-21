@@ -53,6 +53,7 @@ impl App {
             "install-app" => self.install_app(),
             "manage-apps" => self.open_page("settings/#apps"),
             "open-in-browser" => self.open_in_browser(),
+            "copy-fingerprint" => crate::system::clipboard::copy_text(&self.shell().get_site_fingerprint()),
             "copy-url" => crate::system::clipboard::copy_text(&self.active_url()),
             "close-tab" => self.close_tab(self.active_id()),
             "reopen-tab" => self.reopen_closed(),
@@ -445,30 +446,39 @@ impl App {
 
     // ---------------- Site panel ----------------
 
+    /// The address the active tab is about (for a certificate warning, the refused site).
     fn active_url(&self) -> String {
-        self.strip.borrow().active_tab().map(|t| t.url.clone()).unwrap_or_default()
+        self.strip.borrow().active_tab().map(|t| super::address::shown(&t.url).into_owned()).unwrap_or_default()
     }
 
     pub(super) fn refresh_site_panel(&self) {
         let url = self.active_url();
         let url_of_panel = url.clone();
         let host = crate::services::host_of(&url);
-        let certificate = self.strip.borrow().active_tab().and_then(|t| t.certificate.clone());
+        let (certificate, refused_page) = {
+            let strip = self.strip.borrow();
+            let tab = strip.active_tab();
+            (tab.and_then(|t| t.certificate.clone()), tab.is_some_and(|t| t.url.starts_with("prism://certerror/")))
+        };
         let shell = self.shell();
         let web = url.starts_with("http");
-        let security = match (&certificate, web) {
-            _ if url.starts_with("prism://") => "This page is part of Prism.",
-            _ if url.starts_with("chrome-extension://") => "This page belongs to an extension.",
-            (_, false) => "This page is not from the web.",
-            (Some(c), _) if c.valid => "The connection is encrypted.",
-            (Some(_), _) => "The certificate of this site is not valid. Others may be reading along.",
-            (None, _) if url.starts_with("https://") => "The connection is encrypted.",
-            (None, _) => "The connection is not encrypted. Do not enter passwords here.",
+        // (level, status, sentence): level 0 is neutral, 1 secure, 2 not secure, 3 invalid certificate.
+        let (level, status, security) = match (&certificate, web) {
+            _ if url.starts_with("prism://") => (0, "Prism page", "This page is part of Prism."),
+            _ if url.starts_with("chrome-extension://") => (0, "Extension page", "This page belongs to an extension."),
+            (_, false) => (0, "Not a web page", "This page is not from the web."),
+            (_, _) if refused_page => (3, "Invalid certificate", "Prism blocked this site because its certificate cannot be trusted."),
+            (Some(c), _) if c.valid => (1, "Secure", "The connection is encrypted and the certificate of this site is trusted."),
+            (Some(_), _) => (3, "Invalid certificate", "The certificate of this site is not valid. Others may be reading along."),
+            (None, _) if url.starts_with("https://") => (1, "Secure", "The connection is encrypted."),
+            (None, _) => (2, "Not secure", "The connection is not encrypted. Do not enter passwords here."),
         };
         shell.set_site_host(if host.is_empty() { url } else { host.clone() }.into());
         shell.set_site_security(security.into());
-        shell.set_site_issuer(certificate.as_ref().map(|c| c.issuer.clone()).unwrap_or_default().into());
-        shell.set_site_expiry(certificate.map(|c| format!("Valid until {}", date(c.expires))).unwrap_or_default().into());
+        shell.set_site_status(status.into());
+        shell.set_site_level(level);
+        shell.set_site_fingerprint(certificate.as_ref().map(|c| c.details.sha256.clone()).unwrap_or_default().into());
+        shell.set_site_certificate(super::model(certificate.as_ref().map(certificate_rows).unwrap_or_default()));
         let rows = if web {
             sites::PERMISSIONS
                 .iter()
@@ -605,6 +615,38 @@ impl App {
 }
 
 /// `2026-12-15` from Unix time (days since the epoch → civil date).
+/// What the certificate viewer lists, top to bottom.
+fn certificate_rows(certificate: &super::strip::Certificate) -> Vec<crate::ui::DetailRow> {
+    let d = &certificate.details;
+    let names = match d.names.len() {
+        0 | 1 => d.names.join(", "),
+        n if n <= 6 => d.names.join("\n"),
+        n => format!("{}\nand {} more", d.names[..6].join("\n"), n - 6),
+    };
+    // Long hex strings on lines of sixteen bytes, which fit the panel's width.
+    let lines = |hex: &str| match hex.match_indices(':').nth(15) {
+        Some((at, _)) => format!("{}\n{}", &hex[..at], &hex[at + 1..]),
+        None => hex.to_string(),
+    };
+    let when = |seconds: i64| if seconds == 0 { String::new() } else { date(seconds) };
+    [
+        ("Problem", certificate.problem.clone()),
+        ("Issued to", d.subject.clone()),
+        ("Valid for", if d.names.len() > 1 || d.names.first().is_some_and(|n| *n != d.subject) { names } else { String::new() }),
+        ("Issued by", d.issuer.clone()),
+        ("Valid from", when(d.valid_from)),
+        ("Valid until", when(d.valid_until)),
+        ("Serial number", lines(&d.serial)),
+        ("Signature", d.signature.clone()),
+        ("Public key", d.key.clone()),
+        ("SHA-256 fingerprint", lines(&d.sha256)),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(label, value)| crate::ui::DetailRow { label: label.into(), value: value.into() })
+    .collect()
+}
+
 fn date(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);

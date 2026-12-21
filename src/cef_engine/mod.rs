@@ -10,11 +10,13 @@
 //! profiles never meet, and both can be open at the same time.
 
 pub mod cdp;
+pub mod certs;
 pub mod client;
 pub mod cookies;
 pub mod drag;
 pub mod history;
 pub mod input;
+pub mod nss;
 pub mod pages;
 pub mod pipe;
 pub mod runtime;

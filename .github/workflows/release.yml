@@ -50,7 +50,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config clang rpm zstd dbus \
+            build-essential cmake ninja-build pkg-config clang rpm zstd dbus libnss3-tools openssl \
             libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev \
             libnss3-dev libnspr4-dev libatk1.0-dev libatk-bridge2.0-dev libatspi2.0-dev libcups2-dev \
             libgbm-dev libdrm-dev libpango1.0-dev libcairo2-dev libasound2-dev libxcomposite-dev \
@@ -71,6 +71,7 @@ jobs:
         run: cargo build --release --locked
 
       # A private session bus: the MPRIS tests skip without one, and CI should run them.
+      # libnss3-tools and openssl (installed above) keep the NSS certificate test from skipping.
       - name: Test
         run: dbus-run-session -- cargo test --release --locked
 

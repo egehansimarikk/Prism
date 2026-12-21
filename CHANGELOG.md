@@ -4,6 +4,14 @@ Each release's section is published as the notes of its GitHub Release by
 `.github/workflows/release.yml`, which looks for the heading `## [<version>]`
 of the pushed tag. Add the section before tagging.
 
+## [0.1.7] - 2026-12-21
+
+### Added
+
+- **Certificate authorities.** **Settings → Certificates** lists the authorities you have added, imports `.crt`, `.pem` and `.cer` files (PEM bundles and DER are both checked before anything is stored) and removes them again. They live in the NSS database in `~/.pki/nssdb`, shared with Chrome and Chromium, so a school or company proxy certificate makes its sites verify. Restart Prism for a change to reach open sites.
+- **Installing the certificate tool.** Managing certificates needs `certutil`. The `.deb` and `.rpm` packages now depend on it (`libnss3-tools`, `nss-tools`). Where it is missing, for example with the portable tarball, Settings offers an **Install** button that asks for your password through `pkexec` and runs the package manager of Debian, Ubuntu, Fedora, openSUSE or Arch. Without `pkexec`, it names the package to install.
+- **A page for refused certificates.** When Chromium refuses a site's certificate, Prism shows what is wrong in plain words, with the certificate's details. Continuing is allowed only for that site and that exact certificate, until Prism closes.
+
 ## [0.1.6] - 2026-12-19
 
 ### Changed

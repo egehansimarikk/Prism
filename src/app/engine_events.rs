@@ -8,7 +8,7 @@ use cef::*;
 use super::favicon::{IconPlan, icon_plan};
 use super::strip::{Certificate, Tab, TabId};
 use super::{App, NEW_TAB, later, on_view, relaunched, windows};
-use crate::cef_engine::{EngineEvent, View, ViewId, text};
+use crate::cef_engine::{EngineEvent, View, ViewId, certs};
 use crate::services;
 use crate::system::tab_icons;
 
@@ -260,7 +260,11 @@ impl App {
         if let Some((x, y)) = scroll {
             v.eval_isolated(format!("scrollTo({x}, {y})"), |_| {});
         }
-        self.read_certificate(&v, id);
+        if url.starts_with("prism://certerror/") {
+            self.refused_certificate(id, url);
+        } else {
+            self.read_certificate(&v, id);
+        }
         if url == NEW_TAB {
             v.with_host(|_, host| host.set_focus(1));
         }
@@ -294,26 +298,33 @@ impl App {
         view.with_host(move |_, host| {
             let status = host.visible_navigation_entry().and_then(|e| e.sslstatus());
             let certificate = status.filter(|s| s.is_secure_connection() == 1).and_then(|s| {
-                let c = s.x509_certificate()?;
-                let organisation = c.issuer().map(|i| {
-                    let mut names = CefStringList::default();
-                    i.organization_names(Some(&mut names));
-                    names.into_iter().map(|n| n.to_string()).find(|n| !n.is_empty()).unwrap_or_else(|| text(i.common_name()))
-                });
-                Some(Certificate {
-                    valid: s.cert_status() == CertStatus::NONE,
-                    issuer: organisation.unwrap_or_default(),
-                    // Microseconds since 1601 → Unix seconds.
-                    expires: c.valid_expiry().val / 1_000_000 - 11_644_473_600,
-                })
+                let details = certs::describe(&s.x509_certificate()?);
+                let valid = s.cert_status() == CertStatus::NONE;
+                // A certificate the user chose to continue to is still a refused one.
+                let problem = if valid { String::new() } else { "Chromium does not trust this certificate, and you chose to continue.".into() };
+                Some(Certificate { valid, problem, details })
             });
             on_view(page, move |app| {
                 if let Some(tab) = app.strip.borrow_mut().get_mut(id) {
-                    tab.certificate = certificate;
+                    // The cancelled load of a refused site ends after its warning page has begun.
+                    if !tab.url.starts_with("prism://certerror/") {
+                        tab.certificate = certificate;
+                    }
                 }
                 app.sync_page();
             });
         });
+    }
+
+    /// The warning page knows the certificate that was refused; the page itself has none.
+    fn refused_certificate(&self, id: TabId, url: &str) {
+        let Some((Some(number), original)) = certs::parse_page_address(url) else { return };
+        let Some(refused) = certs::refused(number, &original) else { return };
+        let certificate = Certificate { valid: false, problem: certs::problem(refused.kind).into(), details: refused.details.unwrap_or_default() };
+        if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
+            tab.certificate = Some(certificate);
+        }
+        self.sync_page();
     }
 
     /// Shared textures do not work here: open every page again without them.

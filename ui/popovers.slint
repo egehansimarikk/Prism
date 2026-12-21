@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog, Motion, Presence, Chip } from "theme.slint";
-import { Shell, Popover, MenuRow, PermissionRow, DownloadRow } from "state.slint";
+import { Shell, Popover, MenuRow, PermissionRow, DownloadRow, DetailRow } from "state.slint";
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
 import { NowPlaying } from "media.slint";
@@ -181,43 +181,77 @@ component Permission inherits HorizontalLayout {
 
 component SitePanel inherits Sheet {
     width: 400px;
+    // The certificate viewer replaces the panel's contents; closing the panel resets it.
+    private property <bool> viewing: false;
+    private property <color> level-color: Shell.site-level == 1 ? Theme.success : Shell.site-level == 0 ? Theme.on-surface-variant : Theme.error;
     VerticalLayout {
         padding: 16px;
         spacing: 10px;
-        Text { text: Shell.site-host; font-size: Theme.title-md; font-weight: 600; overflow: elide; color: Theme.on-surface; }
-        HorizontalLayout {
-            spacing: 12px;
-            Icon { y: 2px; icon: Shell.secure ? Icons.lock : Icons.warning; tint: Shell.secure ? Theme.success : Theme.error; }
-            VerticalLayout {
-                spacing: 2px;
-                horizontal-stretch: 1;
-                Text { text: Shell.site-security; wrap: word-wrap; color: Theme.on-surface; }
-                if Shell.site-issuer != "": Text { text: "Certificate from " + Shell.site-issuer; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface-variant; }
-                if Shell.site-expiry != "": Text { text: Shell.site-expiry; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        if root.viewing: VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                IconButton { size: 36px; icon: Icons.back; tooltip: "Back"; clicked => { root.viewing = false; } }
+                Text { text: "Certificate"; horizontal-stretch: 1; vertical-alignment: center; font-size: Theme.title-md; font-weight: 600; color: Theme.on-surface; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Icon { icon: Shell.site-level == 1 ? Icons.lock : Icons.warning; tint: root.level-color; }
+                Text { text: Shell.site-status; vertical-alignment: center; font-weight: 600; color: root.level-color; }
+            }
+            Divider { }
+            ScrollView {
+                height: min(rows.preferred-height, 380px);
+                rows := VerticalLayout {
+                    spacing: 10px;
+                    for row in Shell.site-certificate: VerticalLayout {
+                        Text { text: row.label; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                        Text { text: row.value; wrap: word-wrap; color: Theme.on-surface; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                if Shell.site-fingerprint != "": TextButton { text: "Copy SHA-256"; clicked => { Shell.command("copy-fingerprint"); } }
             }
         }
-        Divider { }
-        HorizontalLayout {
-            spacing: 12px;
-            Icon { y: 10px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface-variant; }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                Text { text: "Block ads, trackers and cookie banners"; wrap: word-wrap; color: Theme.on-surface; }
-                Text { text: Shell.shield ? Shell.blocked + " blocked on this page" : "Off for this site"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+        if !root.viewing: VerticalLayout {
+            spacing: 10px;
+            Text { text: Shell.site-host; font-size: Theme.title-md; font-weight: 600; overflow: elide; color: Theme.on-surface; }
+            HorizontalLayout {
+                spacing: 12px;
+                Icon { y: 2px; icon: Shell.site-level == 1 ? Icons.lock : Shell.site-level == 0 ? Icons.info : Icons.warning; tint: root.level-color; }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: Shell.site-status; font-weight: 600; color: root.level-color; }
+                    Text { text: Shell.site-security; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                }
             }
-            Switch { y: 4px; checked: Shell.shield; toggled => { Shell.command("toggle-shield"); } }
-        }
-        if Shell.popup-blocked: TonalButton { text: "Show the blocked pop-up"; clicked => { Shell.command("show-popup"); } }
-        Divider { }
-        VerticalLayout { for row in Shell.permissions: Permission { entry: row; } }
-        if Shell.site-devices.length > 0: Divider { }
-        VerticalLayout { for row in Shell.site-devices: Row { entry: row; chosen => { Shell.item("hid-forget", row.id); } } }
-        if Shell.site-scripts.length > 0: Divider { }
-        VerticalLayout { for row in Shell.site-scripts: Row { entry: row; chosen => { Shell.item("script", row.id); } } }
-        HorizontalLayout {
-            spacing: 8px;
-            TextButton { text: "Delete this site's data"; clicked => { Shell.command("clear-site"); } }
+            if Shell.site-certificate.length > 0: Row { entry: { id: "", text: "Certificate details", icon: Icons.lock, trailing: "", enabled: true }; chosen => { root.viewing = true; } }
+            Divider { }
+            HorizontalLayout {
+                spacing: 12px;
+                Icon { y: 10px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface-variant; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Block ads, trackers and cookie banners"; wrap: word-wrap; color: Theme.on-surface; }
+                    Text { text: Shell.shield ? Shell.blocked + " blocked on this page" : "Off for this site"; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                }
+                Switch { y: 4px; checked: Shell.shield; toggled => { Shell.command("toggle-shield"); } }
+            }
+            if Shell.popup-blocked: TonalButton { text: "Show the blocked pop-up"; clicked => { Shell.command("show-popup"); } }
+            Divider { }
+            VerticalLayout { for row in Shell.permissions: Permission { entry: row; } }
+            if Shell.site-devices.length > 0: Divider { }
+            VerticalLayout { for row in Shell.site-devices: Row { entry: row; chosen => { Shell.item("hid-forget", row.id); } } }
+            if Shell.site-scripts.length > 0: Divider { }
+            VerticalLayout { for row in Shell.site-scripts: Row { entry: row; chosen => { Shell.item("script", row.id); } } }
+            HorizontalLayout {
+                spacing: 8px;
+                TextButton { text: "Delete this site's data"; clicked => { Shell.command("clear-site"); } }
+            }
         }
     }
 }

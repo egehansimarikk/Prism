@@ -6,7 +6,7 @@ use super::{capture, newtab};
 use crate::cef_engine::pages::{self, Response};
 use crate::services;
 
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 8] = [
     ("settings", "Settings", include_str!("../../ui/pages/settings.js")),
     ("history", "History", include_str!("../../ui/pages/history.js")),
     ("bookmarks", "Bookmarks", include_str!("../../ui/pages/bookmarks.js")),
@@ -14,6 +14,7 @@ const PAGES: [(&str, &str, &str); 7] = [
     ("extensions", "Extensions", include_str!("../../ui/pages/extensions.js")),
     ("welcome", "Welcome to Prism", include_str!("../../ui/pages/welcome.js")),
     ("reader", "Reader", include_str!("../../ui/pages/reader.js")),
+    ("certerror", "Your connection is not private", include_str!("../../ui/pages/certerror.js")),
 ];
 const COMMON_CSS: &str = include_str!("../../ui/pages/common.css");
 const COMMON_JS: &str = include_str!("../../ui/pages/common.js");
@@ -90,7 +91,7 @@ pub fn page(host: &str, path: &str, url: &str) -> Response {
 
 fn missing() -> Response {
     let known: String = std::iter::once("newtab")
-        .chain(PAGES.iter().map(|(name, ..)| *name).filter(|n| *n != "reader"))
+        .chain(PAGES.iter().map(|(name, ..)| *name).filter(|n| !["reader", "certerror"].contains(n)))
         .map(|name| format!("<li><a href=\"prism://{name}/\">prism://{name}</a></li>"))
         .collect();
     let mut response = Response::new(HTML, format!("<!DOCTYPE html><meta charset=\"utf-8\"><title>Not found</title><body style=\"font:16px sans-serif;margin:3em\"><h1>There is no such page</h1><ul>{known}</ul>"));

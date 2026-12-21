@@ -316,6 +316,41 @@ async function profiles() {
 
 // ---------------- About ----------------
 
+// ---------------- Certificates ----------------
+
+/** Certificate authorities in the user's NSS database (~/.pki/nssdb), shared with other Chromium browsers. */
+async function certificates() {
+  const { status, certificates: list, trust } = await api("certificates");
+  const restart = "Restart Prism for the change to take effect on open sites. Other Chromium browsers using the same database see it too.";
+  if (!status.available) {
+    const help = `Managing certificates needs “certutil”. Install the package ${status.package}, then reopen this page.`;
+    if (!status.installable) return card(row("Certificate tool missing", help));
+    return card(row("Certificate tool missing", `Managing certificates needs “certutil”, from the package ${status.package}. Installing asks for your password.`, button("Install", () => attempt(async () => {
+      await api("certificates/install-tool");
+      toast("Installed.");
+      await drawSection("certificates");
+    }), "primary")));
+  }
+  const imported = row("Import a certificate", `A .crt, .pem or .cer file, for example from a school or company network. It is trusted to identify websites (${trust}).`, button("Import…", () => attempt(async () => {
+    const result = await api("certificates/import");
+    if (result.canceled) return;
+    toast(`Added ${result.added.join(", ")}. ${restart}`);
+    await drawSection("certificates");
+  }), "primary"));
+  const rows = list.map((c) => h("div", { class: "row" },
+    h("div", { class: "grow" }, h("div", { class: "title" }, c.nickname),
+      h("div", { class: "sub" }, [c.subject, c.expires && `expires ${c.expires}`].filter(Boolean).join(" · ")),
+      c.sha256 && h("div", { class: "sub", style: "font-family:monospace;word-break:break-all" }, "SHA-256 " + c.sha256)),
+    button("Remove", async () => {
+      if (await confirm(`Remove ${c.nickname}?`, "Sites that rely on it stop being trusted. " + restart, "Remove")) {
+        await api("certificates/remove", { nickname: c.nickname });
+        toast("Removed. Restart Prism for the change to take effect.");
+        await drawSection("certificates");
+      }
+    }, "text danger")));
+  return [card(imported), card(rows.length ? rows : row("No imported certificates", `Stored in ${status.database}.`))];
+}
+
 // ---------------- Installed apps ----------------
 
 async function apps() {
@@ -337,7 +372,7 @@ function about() {
   })), row("Data folder", data.data));
 }
 
-const SECTIONS = [["general", "General", general], ["appearance", "Appearance", appearance], ["privacy", "Privacy", privacy], ["passwords", "Passwords", passwords], ["apps", "Apps", apps],
+const SECTIONS = [["general", "General", general], ["appearance", "Appearance", appearance], ["privacy", "Privacy", privacy], ["certificates", "Certificates", certificates], ["passwords", "Passwords", passwords], ["apps", "Apps", apps],
   ["import", "Import", importer], ["profiles", "Profiles", profiles], ["about", "About", about]];
 
 async function drawSection(name) {

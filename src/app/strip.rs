@@ -62,10 +62,11 @@ pub struct Tab {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Certificate {
+    /// Chromium trusts it.
     pub valid: bool,
-    pub issuer: String,
-    /// Unix time.
-    pub expires: i64,
+    /// Why it was refused, when it was.
+    pub problem: String,
+    pub details: crate::cef_engine::certs::Details,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

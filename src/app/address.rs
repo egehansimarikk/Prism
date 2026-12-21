@@ -88,7 +88,16 @@ pub fn resolve(input: &str, template: &str) -> Option<String> {
 }
 
 /// The address as shown in the address bar.
+/// The address a tab is about: the warning page stands in for the site whose certificate was refused.
+pub fn shown(url: &str) -> std::borrow::Cow<'_, str> {
+    match crate::cef_engine::certs::parse_page_address(url) {
+        Some((_, original)) if !original.is_empty() => original.into(),
+        _ => url.into(),
+    }
+}
+
 pub fn display(url: &str) -> String {
+    let url = &*shown(url);
     match url {
         "about:blank" | "prism://newtab/" | "prism://newtab" => String::new(),
         _ => url.strip_prefix("prism://").map_or_else(|| url.to_string(), |rest| format!("prism://{}", rest.trim_end_matches('/'))),
@@ -101,6 +110,15 @@ mod tests {
 
     fn go(input: &str) -> String {
         resolve(input, "https://s.test/?q=%s").unwrap_or_default()
+    }
+
+    #[test]
+    fn the_warning_page_shows_the_refused_address() {
+        let page = crate::cef_engine::certs::page_address(3, "https://bad.test/x?y=1");
+        assert_eq!(display(&page), "https://bad.test/x?y=1");
+        assert_eq!(&*shown(&page), "https://bad.test/x?y=1");
+        assert_eq!(display("prism://certerror/"), "prism://certerror");
+        assert_eq!(&*shown("https://ok.test/"), "https://ok.test/");
     }
 
     #[test]

@@ -23,6 +23,7 @@ rm -rf "$pkg/usr/share/licenses"
 depends=(
     libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2
     libgbm1 libdrm2 libnss3 libnspr4
+    libnss3-tools
     "libasound2t64 | libasound2"
     libwayland-client0
     xdg-desktop-portal

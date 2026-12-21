@@ -208,23 +208,6 @@ impl App {
                     if allowed { callback.cont(requested) } else { callback.cancel() }
                 });
             }
-            Question::Certificate { url, error, issuer, callback } => {
-                let host = services::host_of(&url);
-                let mut lines = vec![format!("Chromium reports: {error}")];
-                if !issuer.is_empty() {
-                    lines.push(format!("The certificate was issued by {issuer}"));
-                }
-                let spec = Spec {
-                    title: "This connection is not safe".into(),
-                    message: format!("The certificate of {host} cannot be trusted. Someone may be trying to read or change what you send. Go back unless you know why this happens."),
-                    lines,
-                    accept: "Continue anyway".into(),
-                    reject: "Go back".into(),
-                    danger: true,
-                    ..Default::default()
-                };
-                self.prompt(Some(view), spec, move |_, answer| if answer.is_some() { callback.cont() } else { callback.cancel() });
-            }
             Question::Login { host, realm, callback } => {
                 let spec = Spec {
                     title: format!("Sign in to {host}"),

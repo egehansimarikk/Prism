@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
 use crate::adblock::LISTS;
-use crate::cef_engine::{pages::Response, runtime, widevine};
+use crate::cef_engine::{certs, nss, pages::Response, runtime, widevine};
 use crate::config::{self, SEARCH_ENGINES};
 use crate::extensions::catalog::CATALOG;
 use crate::extensions::userscripts::meta::Kind;
@@ -63,6 +63,16 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         "newtab" => Ok(newtab::data()),
         "newtab/act" => newtab::act(body),
 
+        // ---------------- Certificate errors ----------------
+        "certerror" => match certs::refused(id(body)? as u64, text(body, "url")) {
+            Some(refused) => Ok(serde_json::to_value(refused)?),
+            None => Ok(json!({ "gone": true })),
+        },
+        "certerror/continue" => match certs::allow(id(body)? as u64, text(body, "url")) {
+            Some(url) => Ok(json!({ "url": url })),
+            None => bail!("Prism cannot continue to this site."),
+        },
+
         // ---------------- General ----------------
         "open" => {
             let (url, active) = (text(body, "url").to_string(), body["background"] != true);
@@ -97,6 +107,33 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         }
         "settings/check-updates" => Ok(json!({ "version": wait(updater::check())?, "page": updater::RELEASES_PAGE })),
         "settings/clear" => clear(body),
+        // ---------------- Certificate authorities ----------------
+        "certificates" => {
+            let nss = nss::Nss::user()?;
+            let status = nss.status();
+            // Without certutil there is nothing to list; the page shows what to install.
+            let list = if status.available { nss.list()? } else { Vec::new() };
+            Ok(json!({ "status": status, "certificates": list, "trust": nss::TRUST }))
+        }
+        "certificates/install-tool" => {
+            nss::install_certutil()?;
+            done
+        }
+        "certificates/import" => {
+            let file = wait(
+                rfd::AsyncFileDialog::new()
+                    .set_title("Import certificate")
+                    .add_filter("Certificates", &["crt", "pem", "cer"])
+                    .pick_file(),
+            );
+            let Some(file) = file else { return Ok(json!({ "canceled": true })) };
+            let added = nss::Nss::user()?.import(file.path())?;
+            Ok(json!({ "added": added }))
+        }
+        "certificates/remove" => {
+            nss::Nss::user()?.remove(text(body, "nickname"))?;
+            done
+        }
         "sites" => {
             let rows = db().site_settings()?;
             Ok(rows.into_iter().map(|(host, key, value)| json!({ "host": host, "key": key, "value": value })).collect())

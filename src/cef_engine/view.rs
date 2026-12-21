@@ -48,6 +48,8 @@ pub struct Inner {
     pub blocked: AtomicU32,
     /// The http address an automatic https upgrade started from.
     pub upgraded_from: Mutex<Option<String>>,
+    /// The https address whose certificate error ended an upgrade.
+    pub undone_upgrade: Mutex<Option<String>>,
     pub hardware: bool,
     /// The window that shows the page.
     window: AtomicU32,
@@ -104,6 +106,7 @@ impl View {
             cdp: cdp::Channel::default(),
             blocked: AtomicU32::new(0),
             upgraded_from: Mutex::default(),
+            undone_upgrade: Mutex::default(),
             hardware: hardware_usable(),
             window: AtomicU32::new(window),
             frame_pending: AtomicBool::new(false),
