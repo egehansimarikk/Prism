@@ -66,10 +66,6 @@ pub fn gl(window: u32) -> Option<Arc<Gl>> {
     registry().get(&window).cloned().flatten()
 }
 
-pub fn any_gl() -> bool {
-    registry().values().any(Option::is_some)
-}
-
 /// Create the context sharing with `window`'s. Call while Slint's context is current.
 pub fn init_shared_context(window: u32) {
     registry().entry(window).or_insert_with(|| match Gl::from_current() {

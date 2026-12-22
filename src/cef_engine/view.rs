@@ -107,7 +107,7 @@ impl View {
             blocked: AtomicU32::new(0),
             upgraded_from: Mutex::default(),
             undone_upgrade: Mutex::default(),
-            hardware: hardware_usable(),
+            hardware: hardware_usable(window),
             window: AtomicU32::new(window),
             frame_pending: AtomicBool::new(false),
             dragging: Mutex::default(),

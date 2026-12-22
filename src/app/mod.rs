@@ -524,6 +524,9 @@ impl App {
     pub fn config_changed(&self, old: &Config) {
         let config = self.services.config();
         self.apply_config(&config);
+        if self.ready.get() && !self.is_app() && old.tabs != config.tabs && config.tabs.tab_sleep_enabled {
+            self.let_tabs_sleep();
+        }
         if old.appearance.default_zoom != config.appearance.default_zoom {
             let ids: Vec<TabId> = self.strip.borrow().tabs.iter().map(|t| t.id).collect();
             ids.into_iter().for_each(|id| self.apply_zoom(id));

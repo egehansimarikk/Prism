@@ -84,25 +84,35 @@ impl Database {
         Ok(())
     }
 
-    /// Pin [`DEFAULT_PINS`] once per profile, and only into slots that are free, so a
-    /// profile that already has shortcuts keeps them. The mark is kept even if the
-    /// user later removes every tile, so they do not come back.
+    /// Only seed an empty profile. Never seed again, even after all tiles are removed.
     pub fn seed_default_pins(&self) -> Result<bool> {
         if self.setting(SEEDED_KEY)?.is_some() {
             return Ok(false);
         }
-        let taken: Vec<usize> = self.pins()?.iter().map(|p| p.slot).collect();
-        let hidden = self.hidden_hosts()?;
-        let mut slots = (0..MAX_SLOTS).filter(|s| !taken.contains(s));
-        for (url, title) in DEFAULT_PINS {
-            if site_host(url).is_some_and(|h| hidden.contains(&h)) {
-                continue;
+        let empty = self.pins()?.is_empty() && self.hidden_hosts()?.is_empty() && self.shortcut_candidates(1)?.is_empty();
+        self.transaction(|db| {
+            if empty {
+                for (slot, (url, title)) in DEFAULT_PINS.into_iter().enumerate() {
+                    db.set_pin(slot, url, title)?;
+                }
             }
-            let Some(slot) = slots.next() else { break };
-            self.set_pin(slot, url, title)?;
+            db.set_setting(SEEDED_KEY, if empty { "1" } else { "retired" })?;
+            Ok(empty)
+        })
+    }
+
+    /// Older profiles also marked the seed with "1". Release only unchanged
+    /// seed slots, once, so later explicit pins of those sites are safe.
+    pub fn retire_default_pins(&self) -> Result<()> {
+        if self.setting(SEEDED_KEY)?.as_deref() != Some("1") {
+            return Ok(());
         }
-        self.set_setting(SEEDED_KEY, "1")?;
-        Ok(true)
+        self.transaction(|db| {
+            for (slot, (url, title)) in DEFAULT_PINS.into_iter().enumerate() {
+                db.conn.execute("DELETE FROM newtab_pins WHERE slot = ?1 AND url = ?2 AND title = ?3", params![slot as i64, url, title])?;
+            }
+            db.set_setting(SEEDED_KEY, "retired")
+        })
     }
 
     pub fn unpin(&self, slot: usize) -> Result<()> {
@@ -126,6 +136,20 @@ impl Database {
     pub fn hidden_hosts(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached("SELECT host FROM newtab_hidden")?;
         let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Bookmark-only imports have no visits to rank. Use their sites as
+    /// unpinned suggestions until web history becomes available.
+    pub fn shortcut_candidates(&self, limit: usize) -> Result<Vec<FrequentSite>> {
+        let sites = self.frequent_history(limit)?;
+        if !sites.is_empty() {
+            return Ok(sites);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT url, title FROM bookmarks WHERE url LIKE 'http://%' OR url LIKE 'https://%' ORDER BY id LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| Ok(FrequentSite { url: r.get(0)?, title: r.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -195,11 +219,11 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.set_pin(0, "https://mine.test/", "Mine").unwrap();
         db.hide_host("github.com").unwrap();
-        db.seed_default_pins().unwrap();
+        assert!(!db.seed_default_pins().unwrap());
         let pins = db.pins().unwrap();
         assert_eq!(pins[0].url, "https://mine.test/");
         assert!(pins.iter().all(|p| !p.url.contains("github.com")));
-        assert_eq!(pins.len(), DEFAULT_PINS.len(), "one default was skipped, so the list is one shorter plus the user's own");
+        assert_eq!(pins.len(), 1);
     }
 
     #[test]

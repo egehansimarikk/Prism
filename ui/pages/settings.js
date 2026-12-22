@@ -23,7 +23,9 @@ const number = (value, min, max, label, onchange) => h("input", { type: "number"
 // ---------------- General ----------------
 
 function general() {
-  const { general: g, downloads: d } = data.config;
+  const { general: g, downloads: d, tabs } = data.config;
+  const timeout = number(tabs.tab_sleep_timeout_minutes, 1, 1440, "Idle timeout in minutes", (n) => change({ tabs: { tab_sleep_timeout_minutes: n } }));
+  timeout.disabled = !tabs.tab_sleep_enabled;
   const custom = data.engines.length;
   const engine = data.engines.findIndex((e) => e.url === g.search_engine_url);
   const home = h("input", { type: "text", value: g.homepage_url, placeholder: "example.com", "aria-label": "Home page", onchange: (e) => attempt(() => change({ general: { homepage_url: e.target.value.trim() } })) });
@@ -52,8 +54,8 @@ function general() {
     row("Connections per file", "Large files are fetched in this many parts at once, if the server allows it.", number(d.segments, 1, 16, "Connections per file", (n) => change({ downloads: { segments: n } }))),
     row("Large files at once", "Further ones wait for their turn.", number(d.max_active, 1, 10, "Large files at once", (n) => change({ downloads: { max_active: n } })))),
   h("h2", {}, "Performance"), card(
-    flag("tabs", "sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
-    data.config.tabs.sleep_enabled && row("Sleep after", "Minutes without use. Pinned tabs and tabs that play sound stay awake.", number(data.config.tabs.sleep_minutes, 1, 1440, "Minutes", (n) => change({ tabs: { sleep_minutes: n } }))),
+    flag("tabs", "tab_sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
+    row("Sleep after (minutes)", "Choose 1–1,440 minutes. Pinned tabs and tabs playing audio stay awake.", timeout),
     flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote)),
   h("h2", {}, "Protected content"), widevine(),
   h("h2", {}, "H.264 and AAC"), codecs()];

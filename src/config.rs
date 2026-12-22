@@ -215,13 +215,15 @@ impl Default for Privacy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tabs {
-    pub sleep_enabled: bool,
-    pub sleep_minutes: u32,
+    #[serde(alias = "sleep_enabled")]
+    pub tab_sleep_enabled: bool,
+    #[serde(alias = "sleep_minutes")]
+    pub tab_sleep_timeout_minutes: u32,
 }
 
 impl Default for Tabs {
     fn default() -> Self {
-        Self { sleep_enabled: true, sleep_minutes: 30 }
+        Self { tab_sleep_enabled: true, tab_sleep_timeout_minutes: 30 }
     }
 }
 
@@ -394,7 +396,7 @@ impl Config {
         }
         self.engine.custom_user_agent = self.engine.custom_user_agent.filter(|ua| !ua.trim().is_empty());
         self.engine.widevine_path = self.engine.widevine_path.trim().to_string();
-        self.tabs.sleep_minutes = self.tabs.sleep_minutes.clamp(1, 24 * 60);
+        self.tabs.tab_sleep_timeout_minutes = self.tabs.tab_sleep_timeout_minutes.clamp(1, 24 * 60);
         self.appearance.vertical_tabs_width = self.appearance.vertical_tabs_width.clamp(160, 480);
         self.reader.font_size = self.reader.font_size.clamp(12, 36);
         self.reader.width = self.reader.width.clamp(40, 120);
@@ -437,7 +439,7 @@ mod tests {
     fn defaults_protect_without_setup() {
         let c = Config::default();
         assert!(c.privacy.adblock_enabled && c.privacy.reject_cookie_banners && c.privacy.https_upgrade);
-        assert!(c.tabs.sleep_enabled && c.tabs.sleep_minutes == 30);
+        assert!(c.tabs.tab_sleep_enabled && c.tabs.tab_sleep_timeout_minutes == 30);
         assert_eq!(c.general.startup_mode, StartupMode::Restore);
         assert!(c.passwords.offer_to_save && c.engine.hardware_acceleration);
     }
@@ -477,15 +479,36 @@ mod tests {
     }
 
     #[test]
+    fn tab_sleep_survives_profile_reopen() {
+        use crate::{services::CONFIG_KEY, storage::db::Database};
+
+        assert_eq!(Config::from_json("{}").tabs, Tabs::default());
+        let old = Config::from_json(r#"{"tabs":{"sleep_enabled":false,"sleep_minutes":15}}"#);
+        assert!(!old.tabs.tab_sleep_enabled);
+        assert_eq!(old.tabs.tab_sleep_timeout_minutes, 15);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        let config = Config::default().patched(&serde_json::json!({
+            "tabs": { "tab_sleep_enabled": false, "tab_sleep_timeout_minutes": 120 }
+        })).unwrap();
+        Database::open(&path).unwrap().set_setting(CONFIG_KEY, &config.to_json()).unwrap();
+        let saved = Database::open(&path).unwrap().setting(CONFIG_KEY).unwrap().unwrap();
+        let restored = Config::from_json(&saved);
+        assert!(!restored.tabs.tab_sleep_enabled);
+        assert_eq!(restored.tabs.tab_sleep_timeout_minutes, 120);
+    }
+
+    #[test]
     fn patches_change_only_what_they_name() {
         let c = Config::default();
-        let p = c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": 5 }, "privacy": { "lists": { "turkish": false } } })).unwrap();
-        assert_eq!(p.tabs.sleep_minutes, 5);
-        assert!(p.tabs.sleep_enabled);
+        let p = c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": 5 }, "privacy": { "lists": { "turkish": false } } })).unwrap();
+        assert_eq!(p.tabs.tab_sleep_timeout_minutes, 5);
+        assert!(p.tabs.tab_sleep_enabled);
         assert_eq!(p.privacy.lists.get("turkish"), Some(&false));
-        assert!(c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": "soon" } })).is_none());
-        let clamped = c.patched(&serde_json::json!({ "tabs": { "sleep_minutes": 0 } })).unwrap();
-        assert_eq!(clamped.tabs.sleep_minutes, 1);
+        assert!(c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": "soon" } })).is_none());
+        let clamped = c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": 0 } })).unwrap();
+        assert_eq!(clamped.tabs.tab_sleep_timeout_minutes, 1);
     }
 
     #[test]

@@ -4,6 +4,15 @@ Each release's section is published as the notes of its GitHub Release by
 `.github/workflows/release.yml`, which looks for the heading `## [<version>]`
 of the pushed tag. Add the section before tagging.
 
+## [0.1.8] - 2026-12-22
+
+### Fixed
+
+- **Sign-in crashes.** Prism disables FedCM in windowless Alloy to prevent a CEF crash on sites such as Reddit and ChatGPT.
+- **New Tab shortcuts.** Imported and frequently visited sites can now replace default shortcuts in the first row. Your own pins stay in place.
+- **Tab sleep.** Settings → General → Performance now saves the on/off switch and idle timeout (1–1,440 minutes). Changes take effect immediately, and pinned tabs stay awake.
+- **Hardware video decoding.** On Intel-primary Linux systems with NVIDIA graphics, Chromium now uses the Intel render node and clears a conflicting NVIDIA driver override in child processes so Intel VA-API can decode video.
+
 ## [0.1.7] - 2026-12-21
 
 ### Added

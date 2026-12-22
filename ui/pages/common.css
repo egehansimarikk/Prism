@@ -69,6 +69,7 @@ input[type=text], input[type=url], input[type=search], input[type=password], inp
 input[type=search] { border-radius:19px; width:min(320px,100%); }
 textarea { width:100%; height:160px; padding:10px 12px; font-family:ui-monospace,monospace; font-size:13px; resize:vertical; tab-size:2; }
 input[type=number] { width:90px; }
+input[type=number]:disabled { opacity:.4; }
 input[type=color] { width:38px; height:38px; padding:0; border:0; background:none; cursor:pointer; }
 input[type=checkbox] { width:18px; height:18px; accent-color:var(--primary); flex:none; }
 input:not([type=checkbox]), textarea, select { transition:border-color var(--fast) ease-out, box-shadow var(--fast) ease-out; }

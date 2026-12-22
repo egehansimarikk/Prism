@@ -65,7 +65,29 @@ pub struct Launch {
 }
 
 #[derive(Debug)]
-struct Switches(Vec<(&'static str, Option<&'static str>)>);
+struct Switches {
+    list: Vec<(&'static str, Option<&'static str>)>,
+    render_node: Option<String>,
+}
+
+// On Intel-primary hybrid laptops Chromium can probe only the NVIDIA node,
+// reject it for VA-API and leave the Intel compositor with software video.
+fn intel_render_node(drm: &Path) -> Option<String> {
+    let mut intel = None;
+    let mut nvidia = false;
+    for entry in std::fs::read_dir(drm).ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| n.starts_with("renderD")) else { continue };
+        let device = entry.path().join("device");
+        let read = |file: &str| std::fs::read_to_string(device.join(file)).unwrap_or_default();
+        match read("vendor").trim() {
+            "0x8086" if read("boot_vga").trim() == "1" => intel = Some(format!("/dev/dri/{name}")),
+            "0x10de" => nvidia = true,
+            _ => {}
+        }
+    }
+    intel.filter(|_| nvidia)
+}
 
 fn switches(launch: &Launch) -> Switches {
     let mut list = vec![
@@ -73,14 +95,17 @@ fn switches(launch: &Launch) -> Switches {
         ("remote-debugging-pipe", None),
         ("enable-unsafe-extension-debugging", None),
         // The pipe makes Chromium claim it is driven by automation. It is not: a person is browsing.
-        ("disable-blink-features", Some("AutomationControlled")),
+        // CEF 158's FedCM account chooser dereferences a missing Chrome window
+        // in windowless Alloy tabs. Keep sites on their normal sign-in fallback.
+        ("disable-blink-features", Some("AutomationControlled,FedCm")),
         ("no-default-browser-check", None),
         ("no-first-run", None),
         // Prism has its own MPRIS player and its own pop-up and translate UI.
         ("disable-features", Some("HardwareMediaKeyHandling,Translate,GlobalMediaControls")),
         ("password-store", Some("basic")),
     ];
-    if launch.hardware && std::env::var_os("DISPLAY").is_some() {
+    let x11 = launch.hardware && std::env::var_os("DISPLAY").is_some();
+    if x11 {
         // The only combination in which Chromium can export its frames as dmabufs on Linux.
         list.push(("ozone-platform", Some("x11")));
         list.push(("use-angle", Some("gl-egl")));
@@ -90,7 +115,15 @@ fn switches(launch: &Launch) -> Switches {
     if !launch.hardware {
         list.push(("disable-gpu", None));
     }
-    Switches(list)
+    let render_node = if x11
+        && std::env::var_os("DRI_PRIME").is_none() && std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_none()
+        && matches!(std::env::var("LIBVA_DRIVER_NAME").as_deref(), Err(std::env::VarError::NotPresent) | Ok("nvidia" | "iHD"))
+    {
+        intel_render_node(Path::new("/sys/class/drm")).filter(|node| std::fs::OpenOptions::new().read(true).write(true).open(node).is_ok())
+    } else {
+        None
+    };
+    Switches { list, render_node }
 }
 
 wrap_app! {
@@ -102,7 +135,10 @@ wrap_app! {
         fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
             let browser = process_type.is_none_or(|t| t.to_string().is_empty());
             let (Some(switches), Some(line), true) = (&self.switches, command_line, browser) else { return };
-            for (name, value) in &switches.0 {
+            if let Some(node) = &switches.render_node {
+                line.append_switch_with_value(Some(&"render-node-override".into()), Some(&node.as_str().into()));
+            }
+            for (name, value) in &switches.list {
                 match value {
                     Some(v) => line.append_switch_with_value(Some(&(*name).into()), Some(&(*v).into())),
                     None => line.append_switch(Some(&(*name).into())),
@@ -127,15 +163,25 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            self.switches.as_ref().map(|_| PrismProcess::new())
+            self.switches.as_ref().map(|s| PrismProcess::new(s.render_node.is_some()))
         }
     }
 }
 
 wrap_browser_process_handler! {
-    struct PrismProcess;
+    struct PrismProcess { intel_video: bool, }
 
     impl BrowserProcessHandler {
+        // Linux can fork the GPU process from a zygote. Let libva choose the
+        // driver for the Intel node in either case, without changing Prism's environment.
+        fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
+            if self.intel_video && let Some(line) = command_line
+                && matches!(text(line.switch_value(Some(&"type".into()))).as_str(), "zygote" | "gpu-process")
+            {
+                line.append_switch(Some(&"prism-intel-video".into()));
+            }
+        }
+
         fn on_context_initialized(&self) {
             pages::register();
             *READY.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
@@ -160,6 +206,10 @@ wrap_browser_process_handler! {
 /// Run a Chromium child process to completion if this is one.
 /// Must be the first thing `main` does: no threads, no files, no CLI parsing.
 pub fn run_subprocess() -> Option<i32> {
+    if std::env::args().any(|arg| arg == "--prism-intel-video") && std::env::var("LIBVA_DRIVER_NAME").as_deref() == Ok("nvidia") {
+        // SAFETY: single-threaded child entry, before any CEF calls or worker threads.
+        unsafe { std::env::remove_var("LIBVA_DRIVER_NAME") };
+    }
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     if !is_subprocess() {
         return None;
@@ -237,8 +287,8 @@ pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
     Ok(Started::Running)
 }
 
-pub fn hardware_usable() -> bool {
-    !HARDWARE_FAILED.load(Ordering::Relaxed) && std::env::var_os("DISPLAY").is_some() && surface::any_gl()
+pub fn hardware_usable(window: u32) -> bool {
+    !HARDWARE_FAILED.load(Ordering::Relaxed) && std::env::var_os("DISPLAY").is_some() && surface::gl(window).is_some()
 }
 
 /// Give up on shared textures for this session. Returns false if already known.
@@ -271,4 +321,33 @@ wrap_task! {
 /// Run `f` on CEF's UI thread, in order.
 pub fn on_ui(f: impl FnOnce() + Send + 'static) {
     post_task(ThreadId::UI, Some(&mut UiTask::new(Arc::new(Mutex::new(Some(Box::new(f)))))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_intel_primary_hybrids_get_an_intel_node() {
+        let drm = tempfile::tempdir().unwrap();
+        let intel = drm.path().join("renderD131/device");
+        let nvidia = drm.path().join("renderD128/device");
+        std::fs::create_dir_all(&intel).unwrap();
+        std::fs::write(intel.join("vendor"), "0x8086\n").unwrap();
+        std::fs::write(intel.join("boot_vga"), "1\n").unwrap();
+        assert_eq!(intel_render_node(drm.path()), None);
+        std::fs::create_dir_all(&nvidia).unwrap();
+        std::fs::write(nvidia.join("vendor"), "0x10de\n").unwrap();
+        assert_eq!(intel_render_node(drm.path()).as_deref(), Some("/dev/dri/renderD131"));
+        std::fs::write(intel.join("boot_vga"), "0\n").unwrap();
+        assert_eq!(intel_render_node(drm.path()), None);
+    }
+
+    #[test]
+    fn software_launch_disables_gpu_and_leaves_device_selection_alone() {
+        let args = switches(&Launch::default());
+        assert!(args.list.contains(&("disable-gpu", None)));
+        assert!(args.render_node.is_none());
+        assert!(!switches(&Launch { hardware: true, ..Launch::default() }).list.contains(&("disable-gpu", None)));
+    }
 }

@@ -232,8 +232,11 @@ fn tiles(config: &Config) -> Vec<Option<Tile>> {
 
 fn tiles_from(db: &crate::storage::db::Database, rows: u8) -> Vec<Option<Tile>> {
     let slots = rows.clamp(1, 2) as usize * COLUMNS;
+    let frequent = db.shortcut_candidates(FREQUENT_CANDIDATES).unwrap_or_default();
+    if !frequent.is_empty() && let Err(err) = db.retire_default_pins() {
+        eprintln!("prism: cannot retire default shortcuts: {err:#}");
+    }
     let pins = db.pins().unwrap_or_default();
-    let frequent = db.frequent_history(FREQUENT_CANDIDATES).unwrap_or_default();
     let hidden = db.hidden_hosts().unwrap_or_default();
     compose(&pins, &frequent, &hidden, slots)
 }
@@ -486,6 +489,53 @@ mod tests {
         let mut config = Config::default();
         config.appearance.newtab_wallpaper_path = Some(old.display().to_string());
         assert_eq!(wallpaper_response_for(Path::new("/nonexistent"), &config).status, 200);
+    }
+
+    #[test]
+    fn imported_history_replaces_seed_tiles_across_both_rows_and_restarts() {
+        use crate::importer::{self, Harvest, Visit};
+        use crate::storage::db::Database;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        let db = Database::open(&path).unwrap();
+        db.seed_default_pins().unwrap();
+        db.set_pin(1, "https://www.youtube.com/", "Edited").unwrap();
+        db.set_pin(9, "https://github.com/", "GitHub").unwrap();
+        let history = (0..16).map(|i| Visit {
+            url: format!("https://site{i}.test/page"), title: String::new(), visits: 20 - i, last: 1,
+        }).collect();
+        let vault = crate::vault::Vault::in_file(dir.path(), &db);
+        importer::store(Harvest { history, ..Default::default() }, &db, &vault).unwrap();
+
+        let tiles = tiles_from(&db, 2);
+        assert_eq!(tiles_from(&db, 1), tiles[..8]);
+        assert_eq!(urls(&tiles)[0], Some("https://site0.test/"));
+        assert_eq!(tiles[1].as_ref().unwrap().label, "Edited");
+        assert_eq!(urls(&tiles)[8], Some("https://site7.test/"));
+        assert_eq!(urls(&tiles)[9], Some("https://github.com/"));
+        assert_eq!(db.pins().unwrap().len(), 2);
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        assert!(!db.seed_default_pins().unwrap());
+        assert_eq!(tiles_from(&db, 2), tiles);
+        db.set_pin(0, "https://www.google.com/", "Google").unwrap();
+        assert!(tiles_from(&db, 1)[0].as_ref().unwrap().pinned);
+        db.clear_history(0).unwrap();
+        assert_eq!(tiles_from(&db, 2).iter().flatten().count(), 3);
+    }
+
+    #[test]
+    fn bookmarks_suggest_sites_until_history_is_available() {
+        let db = crate::storage::db::Database::open_in_memory().unwrap();
+        db.add_bookmark("Saved", "https://saved.test/page", "Imported").unwrap();
+        assert!(!db.seed_default_pins().unwrap());
+        let tiles = tiles_from(&db, 1);
+        assert_eq!(urls(&tiles)[0], Some("https://saved.test/"));
+        assert!(!tiles[0].as_ref().unwrap().pinned);
+        db.record_visit("https://visited.test/", "Visited").unwrap();
+        assert_eq!(urls(&tiles_from(&db, 1))[0], Some("https://visited.test/"));
     }
 
     #[test]

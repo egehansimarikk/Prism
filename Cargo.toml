@@ -1,6 +1,6 @@
 [package]
 name = "prism"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, private, Material You web browser for Linux: a Slint interface over an offscreen-rendered Chromium (CEF), with profiles, a built-in content shield and Chrome extension support"

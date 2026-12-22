@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, Model};
 
 use super::strip::{self, SavedTab, Tab, TabId};
-use super::{App, Closed, NEW_TAB, address, in_browser, later, on_ui_thread};
+use super::{App, Closed, NEW_TAB, address, in_browser, later, on_view};
 use crate::cef_engine::view::{Geometry, ViewKind};
 use crate::cef_engine::{View, ViewId};
+use crate::config::Tabs;
 use crate::services;
 use crate::ui::{Frame, Popover, TabDrag};
 
@@ -18,6 +19,11 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
 const HAS_INPUT: &str = "Array.from(document.querySelectorAll('input,textarea')).some(e => \
     (/^(text|search|email|url|tel|number|password|)$/.test(e.type) || e.tagName === 'TEXTAREA') && e.value !== e.defaultValue) \
     || !!document.querySelector('[contenteditable=true]:focus')";
+
+fn idle_for_sleep(tab: &Tab, settings: &Tabs) -> bool {
+    settings.tab_sleep_enabled && !tab.pinned && !tab.loading && !tab.closing
+        && tab.last_used.elapsed() > Duration::from_secs(u64::from(settings.tab_sleep_timeout_minutes) * 60)
+}
 
 impl App {
     fn geometry(&self, surface: usize) -> Geometry {
@@ -502,19 +508,18 @@ impl App {
         });
     }
 
-    fn let_tabs_sleep(&self) {
+    pub(super) fn let_tabs_sleep(&self) {
         let config = self.services.config();
-        if !config.tabs.sleep_enabled {
+        if !config.tabs.tab_sleep_enabled {
             return;
         }
-        let limit = Duration::from_secs(u64::from(config.tabs.sleep_minutes) * 60);
         let shown = self.shown.borrow().clone();
         let tired: Vec<TabId> = self
             .strip
             .borrow()
             .tabs
             .iter()
-            .filter(|t| !t.loading && !t.closing && t.last_used.elapsed() > limit)
+            .filter(|t| idle_for_sleep(t, &config.tabs))
             .filter(|t| t.view.as_ref().is_some_and(|v| !shown.contains(&v.id) && !self.services.media.is_audible(v.id)))
             .map(|t| t.id)
             .collect();
@@ -525,13 +530,18 @@ impl App {
     pub(super) fn put_to_sleep(&self, id: TabId, forced: bool) {
         let view = self.strip.borrow().get(id).and_then(|t| t.view.clone());
         let Some(view) = view.filter(|v| !self.shown.borrow().contains(&v.id)) else { return };
+        let view_id = view.id;
         view.eval_isolated(format!("[{HAS_INPUT}, scrollX, scrollY]"), move |state| {
-            on_ui_thread(move |app| {
+            on_view(view_id, move |app| {
                 let state = state.unwrap_or_default();
-                if state[0] == true && !forced {
+                // Visibility, audio and the sleep policy may change during the form check.
+                if app.shown.borrow().contains(&view_id) || (!forced && (state[0] == true || app.services.media.is_audible(view_id))) {
                     return;
                 }
                 let view = app.strip.borrow_mut().get_mut(id).and_then(|tab| {
+                    if tab.view.as_ref()?.id != view_id || (!forced && !idle_for_sleep(tab, &app.services.config().tabs)) {
+                        return None;
+                    }
                     tab.scroll = state[1].as_f64().zip(state[2].as_f64()).filter(|s| *s != (0.0, 0.0));
                     tab.view.take()
                 });
@@ -580,5 +590,32 @@ impl App {
         if let Some(id) = id {
             self.duplicate(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_sleep_rechecks_live_settings_and_tab_state() {
+        let mut tab = Tab::new("https://example.test");
+        tab.last_used -= Duration::from_secs(20 * 60);
+        let mut settings = Tabs::default();
+        assert!(!idle_for_sleep(&tab, &settings));
+        settings.tab_sleep_timeout_minutes = 15;
+        assert!(idle_for_sleep(&tab, &settings));
+        settings.tab_sleep_enabled = false;
+        assert!(!idle_for_sleep(&tab, &settings));
+        settings.tab_sleep_enabled = true;
+        assert!(idle_for_sleep(&tab, &settings));
+        settings.tab_sleep_timeout_minutes = 60;
+        assert!(!idle_for_sleep(&tab, &settings));
+        settings.tab_sleep_timeout_minutes = 5;
+        tab.pinned = true;
+        assert!(!idle_for_sleep(&tab, &settings));
+        tab.pinned = false;
+        tab.last_used = Instant::now();
+        assert!(!idle_for_sleep(&tab, &settings));
     }
 }
