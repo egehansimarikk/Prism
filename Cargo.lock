@@ -4634,7 +4634,7 @@ dependencies = [
 
 [[package]]
 name = "prism"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "adblock",
  "aes 0.8.4",

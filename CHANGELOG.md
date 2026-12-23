@@ -6,6 +6,8 @@ of the pushed tag. Add the section before tagging.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-23
+
 ### Added
 
 - **A page for your passwords.** `prism://passwords` shows saved logins in a list you can search and sort, with one login's details beside it. **Settings → Passwords** keeps the settings and a button that opens it.
