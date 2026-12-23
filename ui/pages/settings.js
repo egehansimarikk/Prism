@@ -1,4 +1,4 @@
-import { api, attempt, button, confirm, dialog, field, h, host, icon, row, show, toast, toggle } from "/common.js";
+import { api, attempt, button, confirm, dialog, field, guarded, h, host, icon, plural, row, show, toast, toggle } from "/common.js";
 import { importer } from "/import.js";
 
 let data = await api("settings");
@@ -201,53 +201,31 @@ async function privacy() {
 
 // ---------------- Passwords ----------------
 
+const REAUTH = [["every_time", "Every time"], ["one_minute", "1 minute"], ["two_minutes", "2 minutes"], ["five_minutes", "5 minutes"], ["until_tab_closes", "Until the tab closes"]];
+
 async function passwords() {
   const state = await api("passwords");
-  const settings = [flag("passwords", "offer_to_save", "Offer to save passwords"), flag("passwords", "autofill", "Fill in saved passwords", "One click on the suggestion under the field.")];
   const askMaster = async () => {
     const first = h("input", { type: "password", autocomplete: "new-password" });
     const second = h("input", { type: "password", autocomplete: "new-password" });
     const done = await dialog(state.master ? "Change the master password" : "Set a master password", [
-      h("p", { class: "muted" }, "Prism asks for it once after every start. It cannot be recovered." + (state.master ? " Leave both fields empty to remove it." : "")), field("Master password", first), field("Again", second)], "Save", async () => {
+      h("p", { class: "muted" }, "Prism asks for it once after every start, and to confirm that it is you where the system cannot. It cannot be recovered." + (state.master ? " Leave both fields empty to remove it." : "")),
+      field("Master password, at least 8 characters", first), field("Again", second)], "Save", async () => {
       if (first.value !== second.value) throw new Error("The passwords are not the same.");
       if (!first.value && !state.master) throw new Error("Enter a password.");
-      if (first.value && first.value.length < 6) throw new Error("Use at least 6 characters.");
-      await api("passwords/master", { password: first.value });
+      if (first.value && [...first.value].length < 8) throw new Error("Use at least 8 characters.");
+      await guarded("passwords/master", { password: first.value });
     });
     if (done) await drawSection("passwords");
   };
-  if (state.locked) {
-    const password = h("input", { type: "password", "aria-label": "Master password", autocomplete: "off" });
-    return card(h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); attempt(async () => { await api("passwords/unlock", { password: password.value }); await drawSection("passwords"); }); } },
-      h("div", { class: "grow" }, "Your passwords are locked."), password, h("button", { class: "btn primary" }, "Unlock")), settings);
-  }
-  const edit = async (account) => {
-    const site = h("input", { type: "url", value: account?.origin ?? "", placeholder: "https://example.com", required: true });
-    const user = h("input", { type: "text", value: account?.username ?? "", autocomplete: "off" });
-    const secret = h("input", { type: "password", value: account ? (await api("passwords/reveal", { id: account.id })).password : "", autocomplete: "new-password", required: true });
-    const visible = h("label", { class: "check" }, h("input", { type: "checkbox", onchange: (e) => { secret.type = e.target.checked ? "text" : "password"; } }), "Show password");
-    const done = await dialog(account ? host(account.origin) : "Add password", [field("Site", site), field("User name", user), field("Password", secret), visible], "Save", async () => {
-      const next = new URL(site.value).origin;
-      await api("passwords/save", { site: site.value, username: user.value, password: secret.value });
-      // Saving under another site or name adds an account; drop the one it replaces.
-      if (account && (next !== account.origin || user.value !== account.username)) await api("passwords/delete", { id: account.id });
-    });
-    if (done) await drawSection("passwords");
-  };
-  const filter = h("input", { type: "search", placeholder: "Search passwords", "aria-label": "Search passwords", oninput: () => drawList() });
-  const list = h("div");
-  const drawList = () => {
-    const wanted = filter.value.toLowerCase();
-    const found = state.accounts.filter((a) => (a.origin + " " + a.username).toLowerCase().includes(wanted));
-    list.replaceChildren(...found.slice(0, 300).map((a) => h("div", { class: "row line" }, icon(a.origin), h("div", { class: "grow" }, h("div", { class: "title" }, host(a.origin)), h("div", { class: "sub" }, a.username || "no user name")),
-      button("Copy", async () => { await api("passwords/copy", { id: a.id }); toast("Password copied."); }, "text"), button("Edit", () => edit(a), "text"),
-      button("Delete", async () => { if (await confirm("Delete this password?", `${host(a.origin)}, ${a.username || "no user name"}`, "Delete")) { await api("passwords/delete", { id: a.id }); await drawSection("passwords"); } }, "text danger"))),
-    ...(found.length ? (found.length > 300 ? [h("p", { class: "empty" }, "Search to see the others.")] : []) : [h("p", { class: "empty" }, state.accounts.length ? "Nothing matches." : "No saved passwords.")]));
-  };
-  drawList();
-  return [card(settings, row("Master password", state.master ? "Set." : "Optional. Your passwords are already encrypted with a key from the desktop's keyring.",
-    state.master && button("Lock now", async () => { await api("passwords/lock"); await drawSection("passwords"); }, "text"), button(state.master ? "Change…" : "Set…", askMaster))),
-  h("div", { class: "top", style: "margin:20px 0 12px" }, h("h3", { style: "flex:1" }, `${state.accounts.length} saved`), filter, button("Add…", () => edit(null))), card(list)];
+  return card(
+    row("Saved passwords", plural(state.accounts.length, "login"), button("Manage saved passwords", () => api("passwords/manage"), "primary")),
+    flag("passwords", "offer_to_save", "Offer to save passwords"),
+    flag("passwords", "autofill", "Fill in saved passwords", "One click on the suggestion under the field."),
+    row("Ask who you are again after", "Before a password is shown, copied, changed or deleted. Counted from when you confirmed it, not from the last use.",
+      choose("Ask who you are again after", REAUTH, data.config.passwords.reauth_timeout, (v) => change({ passwords: { reauth_timeout: v } }))),
+    row("Master password", state.master ? "Set." : "Optional. Your passwords are already encrypted with a key from the desktop's keyring. Needed to see them where the system cannot ask for your own password.",
+      button(state.master ? "Change…" : "Set…", askMaster)));
 }
 
 // ---------------- Profiles and backup ----------------
@@ -300,7 +278,7 @@ async function profiles() {
       const first = h("input", { type: "password", autocomplete: "new-password", required: true }), second = h("input", { type: "password", autocomplete: "new-password", required: true });
       await dialog("Export profile", [h("p", { class: "muted" }, "Without this password the file cannot be opened."), field("Password, at least 8 characters", first), field("Again", second)], "Choose a place…", async () => {
         if (first.value !== second.value) throw new Error("The passwords are not the same.");
-        const result = await api("backup/export", { password: first.value });
+        const result = await guarded("backup/export", { password: first.value });
         if (result.canceled) return false;
         toast("Saved " + result.path);
       });

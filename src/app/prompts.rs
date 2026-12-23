@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use cef::*;
+use zeroize::Zeroizing;
 
 use super::{App, later, model};
 use crate::cef_engine::ViewId;
@@ -33,7 +34,7 @@ pub struct Spec {
 #[derive(Debug, Clone, Default)]
 pub struct Answer {
     pub input: String,
-    pub secret: String,
+    pub secret: Zeroizing<String>,
 }
 
 type Done = Box<dyn FnOnce(&App, Option<Answer>)>;
@@ -124,7 +125,7 @@ impl App {
         let shell = self.shell();
         let answer = Answer {
             input: shell.get_prompt_input().into(),
-            secret: shell.get_prompt_secret().into(),
+            secret: Zeroizing::new(shell.get_prompt_secret().into()),
         };
         shell.set_prompt_secret("".into());
         self.hide_prompt();

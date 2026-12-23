@@ -192,6 +192,7 @@ impl App {
     }
 
     fn address_changed(&self, view: ViewId, url: &str) {
+        super::passwords::page_shown(view, url);
         let mut before = String::new();
         let mut loading = false;
         let icon = self.icon_of(url);

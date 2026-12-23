@@ -54,15 +54,18 @@ flate2 = "1"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 
 # Vault, backups and reading other browsers' credential stores.
-aes-gcm = "0.10"
-argon2 = "0.5"
-aes = "0.8"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+argon2 = { version = "0.5", features = ["zeroize"] }
+# `aes-gcm` does not turn this on for the key schedule, which begins with the key itself.
+aes = { version = "0.8", features = ["zeroize"] }
 cbc = { version = "0.1", features = ["alloc"] }
 des = "0.8"
 hmac = "0.12"
 pbkdf2 = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
+# Already part of the ciphers above.
+zeroize = "1"
 rsa = { version = "0.9", features = ["sha2"] }
 secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
 

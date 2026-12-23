@@ -124,6 +124,46 @@ dialog[open]::backdrop { transition:opacity var(--slow) var(--decelerate); }
 .check code { font-size:12px; color:var(--muted); overflow-wrap:anywhere; user-select:all; }
 .check input.hash { width:100%; font-family:monospace; }
 
+/* prism://passwords: the list on the left, one login on the right. */
+.passwords main { display:grid; grid-template:auto minmax(0,1fr) / minmax(280px,360px) minmax(0,1fr); gap:16px 24px; max-width:1200px; height:100vh; padding:24px; }
+.passwords .top { grid-column:1 / -1; margin:0; }
+.passwords .state { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+.passwords .side { display:flex; flex-direction:column; min-height:0; }
+.passwords .tools { display:flex; gap:8px; padding:12px 12px 8px; }
+.passwords .tools input { flex:1; width:auto; }
+.passwords .order { display:flex; align-items:center; gap:8px; padding:0 12px 12px; }
+.passwords .order select { flex:1; height:34px; font-size:13px; }
+.passwords .order .badge { margin:0; padding:3px 10px; }
+.passwords .list { flex:1; overflow-y:auto; overscroll-behavior:contain; padding:0 8px 8px; }
+.passwords .login { display:flex; align-items:center; gap:12px; width:100%; padding:10px 12px; border-radius:12px; text-align:start; outline-offset:-2px; content-visibility:auto; contain-intrinsic-height:auto 60px; }
+.passwords .login > span:last-child { min-width:0; }
+.passwords .login .title, .passwords .login .sub { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.passwords .login:hover { background:var(--card-hi); }
+.passwords .login:active { transform:none; }
+.passwords .login[aria-current="true"] { background:var(--secondary-container); color:var(--on-secondary-container); }
+.passwords .login[aria-current="true"] .sub { color:inherit; opacity:.8; }
+.passwords .detail { overflow-y:auto; padding:28px; }
+.passwords .detail .head { display:flex; align-items:center; gap:16px; margin-bottom:24px; }
+.passwords .detail .head > div { min-width:0; overflow-wrap:anywhere; }
+.passwords .detail .head h2 { margin:0; font-size:22px; }
+.passwords .detail .icon { width:40px; height:40px; border-radius:10px; font-size:18px; }
+.passwords .item { padding:14px 0; border-top:1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.passwords .item .label { color:var(--muted); font-size:13px; }
+.passwords .value { display:flex; align-items:center; gap:8px; min-height:38px; }
+.passwords .value > :first-child { flex:1; min-width:0; overflow-wrap:anywhere; }
+.passwords .value .secret { font:15px/1.5 ui-monospace,monospace; }
+.passwords .dates { display:flex; gap:8px 32px; flex-wrap:wrap; padding:16px 0 24px; border-top:1px solid color-mix(in srgb, var(--line) 50%, transparent); color:var(--muted); font-size:13px; }
+.passwords .round { display:grid; place-items:center; flex:none; width:38px; height:38px; padding:0; border-radius:50%; }
+.passwords .round:not(:disabled):hover { background:color-mix(in srgb, var(--fg) 10%, transparent); }
+.passwords .round svg { width:22px; height:22px; fill:currentColor; }
+.passwords .form .value input { height:38px; }
+.passwords .back { display:none; }
+@media (max-width:760px) {
+  .passwords main { grid-template-columns:minmax(0,1fr); padding:16px; }
+  .passwords main:not(.open) .detail, .passwords main.open .side { display:none; }
+  .passwords .back { display:grid; }
+}
+
 /* prism://certerror: the warning in front of a site whose certificate Chromium refused. */
 .certerror main { max-width:600px; padding-top:min(12vh, 96px); }
 .certerror .mark { width:64px; height:64px; fill:var(--error); }

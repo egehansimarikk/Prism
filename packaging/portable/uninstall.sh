@@ -20,6 +20,7 @@ fi
 echo "Removing Prism from $prefix"
 rm -rf "$prefix/lib/prism"
 rm -f "$prefix/bin/prism" "$prefix/share/applications/prism.desktop" "$prefix/share/icons/hicolor/scalable/apps/prism.svg"
+rm -f "$prefix/share/polkit-1/actions/io.github.egehansimarikk.prism.policy"
 for size in 32 48 64 128 256 512; do
     rm -f "$prefix/share/icons/hicolor/${size}x${size}/apps/prism.png"
 done

@@ -40,6 +40,7 @@
 
 - **Smooth rendering.** Chromium is rendered offscreen and composited by Slint through zero-copy dmabuf frames, so pages run at your display's refresh rate (144 Hz measured). Wayland first, X11 as a fallback.
 - **Profiles.** Every profile has its own cookies, history, logins and extensions, with custom avatars (cropped and clipped to a circle).
+- **Saved passwords.** `prism://passwords` lists, searches and edits your logins. Before a password is shown, copied, changed or deleted, Prism asks for your system password through Polkit, or for a master password where the system cannot ask.
 - **One-click importer.** Bring bookmarks, history and saved logins over from Firefox, Chrome and Brave. Your other browser's files are only read, never changed.
 - **Encrypted backups.** Export a profile to a single `.prism-backup` file, encrypted with a passphrase (Argon2 + AES-GCM), and restore it anywhere.
 - **Chrome Web Store extensions.** Install extensions straight from the store: Prism downloads the CRX3 package, checks its signature and loads it into Chromium.
@@ -47,7 +48,7 @@
 - **Fast downloads.** Large files from servers that serve byte ranges are fetched over up to 16 connections, resume where they stopped (also after a restart), queue when there are many, and can be checked against a SHA-256.
 - **Protected content.** Widevine (L3) video and music play with the module from an installed Chrome, Chromium, Brave, Edge or Vivaldi, or the one Prism downloads for itself (from its second start). The released packages bundle the stock Chromium build, which plays VP9, AV1, Opus, FLAC and MP3 but not H.264 or AAC; see [H.264 and AAC](#h264-and-aac-optional) below. Services that demand a certified browser may still refuse. `prism://settings` shows which module is in use.
 - **Media hub.** Playback in any tab is exposed over MPRIS, so your desktop's media keys, lock screen and panel widgets control it.
-- **Internal pages.** `prism://newtab`, `prism://settings`, `prism://bookmarks`, `prism://history`, `prism://downloads`, `prism://extensions`, `prism://reader` and `prism://welcome`.
+- **Internal pages.** `prism://newtab`, `prism://settings`, `prism://passwords`, `prism://bookmarks`, `prism://history`, `prism://downloads`, `prism://extensions`, `prism://reader` and `prism://welcome`.
 - **Material You theme.** Material 3 colour roles derived from an accent colour you choose, in light and dark.
 - **Native integration.** Wayland `app_id` and window icon, a desktop entry that installs itself, persisted window geometry, a clipboard bridge between Chromium and Wayland, Secret Service for stored credentials, and XDG portals for file dialogs.
 
@@ -101,9 +102,15 @@ cd prism-X.Y.Z-linux-x86_64
 
 Use `--prefix DIR` with either script to pick another location. Your profiles live in `~/.local/share/prism` and are kept when you uninstall.
 
+Unlocking `prism://passwords` with your system password needs a Polkit action in a system folder, which a per-user install cannot write. Set a master password in Settings → Passwords instead, or install the action yourself:
+
+```sh
+sudo install -Dm644 share/polkit-1/actions/io.github.egehansimarikk.prism.policy -t /usr/share/polkit-1/actions
+```
+
 ### Runtime requirements
 
-An x86_64 Linux system with glibc 2.35 or newer, and either Wayland or X11. The `.deb` and `.rpm` packages pull in everything Chromium needs (NSS, GBM, ALSA, GTK-free accessibility libraries and so on). For the tarball, install the same libraries yourself, plus `certutil` (`libnss3-tools`, `nss-tools` or `nss`) if you want to manage certificates; Settings → Certificates can install it for you. An XDG desktop portal (`xdg-desktop-portal` plus the backend for your desktop) provides the file dialogs.
+An x86_64 Linux system with glibc 2.35 or newer, and either Wayland or X11. The `.deb` and `.rpm` packages pull in everything Chromium needs (NSS, GBM, ALSA, GTK-free accessibility libraries and so on). For the tarball, install the same libraries yourself, plus `certutil` (`libnss3-tools`, `nss-tools` or `nss`) if you want to manage certificates; Settings → Certificates can install it for you. An XDG desktop portal (`xdg-desktop-portal` plus the backend for your desktop) provides the file dialogs. Unlocking saved passwords with your system password needs Polkit and an authentication agent, which most desktops start by themselves; on a bare Wayland compositor such as Wayfire, start one yourself or set a master password.
 
 ## H.264 and AAC (optional)
 

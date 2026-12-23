@@ -9,8 +9,9 @@ use base64::Engine as _;
 use cef::ImplCookieManager;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use zeroize::Zeroize;
 
-use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, scripts};
+use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, passwords, scripts};
 use crate::adblock::LISTS;
 use crate::cef_engine::{certs, nss, pages::Response, runtime, widevine};
 use crate::config::{self, SEARCH_ENGINES};
@@ -22,22 +23,49 @@ use crate::profiles::{self, backup};
 use crate::services::{self, db};
 use crate::storage::db::{format_relative, now};
 use crate::system::{desktop, updater};
-use crate::vault::{Locked, origin_of};
+use crate::vault::Locked;
+use crate::vault::auth::Refused;
 
 pub fn answer(call: &str, body: &[u8]) -> Response {
-    let body = if body.is_empty() { Value::Null } else { serde_json::from_slice(body).unwrap_or(Value::Null) };
-    match handle(call, &body) {
+    match handle(call, &Body::parse(body).0) {
         Ok(value) => Response::json(&value),
         Err(err) if err.is::<Locked>() => Response::error(423, "Your passwords are locked."),
+        Err(err) if let Some(refused) = err.downcast_ref::<Refused>().copied() => {
+            Response { status: 401, ..Response::json(&json!({ "error": refused.to_string(), "need": refused.need(), "wait": passwords::master_wait(refused) })) }
+        }
         Err(err) => Response::error(400, &format!("{err:#}")),
     }
 }
 
-fn text<'a>(body: &'a Value, key: &str) -> &'a str {
+/// What a page sent. It can hold passwords, so it is wiped when it is no longer needed.
+struct Body(Value);
+
+impl Drop for Body {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+fn wipe(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(list) => list.iter_mut().for_each(wipe),
+        Value::Object(map) => map.values_mut().for_each(wipe),
+        _ => {}
+    }
+}
+
+impl Body {
+    fn parse(bytes: &[u8]) -> Self {
+        Self(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(bytes).unwrap_or(Value::Null) })
+    }
+}
+
+pub(super) fn text<'a>(body: &'a Value, key: &str) -> &'a str {
     body[key].as_str().unwrap_or_default()
 }
 
-fn id(body: &Value) -> Result<i64> {
+pub(super) fn id(body: &Value) -> Result<i64> {
     body["id"].as_i64().context("no id given")
 }
 
@@ -45,13 +73,13 @@ fn field<T: DeserializeOwned>(body: &Value, key: &str) -> Result<T> {
     serde_json::from_value(body[key].clone()).with_context(|| format!("bad value for {key}"))
 }
 
-fn web_address(url: &str) -> Result<String> {
+pub(super) fn web_address(url: &str) -> Result<String> {
     let parsed = url::Url::parse(url.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
     parsed.map(String::from).context("Enter a web address, like https://example.com.")
 }
 
 /// Wait for something asynchronous; allowed because this is a blocking thread.
-fn wait<T>(work: impl Future<Output = T>) -> T {
+pub(super) fn wait<T>(work: impl Future<Output = T>) -> T {
     services::get().runtime.block_on(work)
 }
 
@@ -218,6 +246,11 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             if password.chars().count() < 8 {
                 bail!("Use a password with at least 8 characters.");
             }
+            // The file holds every password, under one that was just made up. Without any there is nothing to guard.
+            let has_logins = !services.vault.accounts(&db(), None)?.is_empty();
+            if has_logins {
+                passwords::require_once(body)?;
+            }
             let profile = services.profile();
             let name = format!("{}.prism-backup", crate::downloads::safe_name(&profile.name));
             let file = wait(rfd::AsyncFileDialog::new().set_title("Export profile").set_file_name(name).save_file());
@@ -262,42 +295,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         }
 
         // ---------------- Passwords ----------------
-        "passwords" => {
-            let db = db();
-            let vault = &services.vault;
-            Ok(json!({ "locked": vault.is_locked(&db), "master": vault.has_master_password(&db), "accounts": vault.accounts(&db, None)? }))
-        }
-        "passwords/reveal" => Ok(json!({ "password": services.vault.reveal(&db(), id(body)?, None)?.password })),
-        "passwords/copy" => {
-            let login = services.vault.reveal(&db(), id(body)?, None)?;
-            crate::system::clipboard::copy_text(&login.password);
-            done
-        }
-        "passwords/save" => {
-            let origin = origin_of(&web_address(text(body, "site"))?).context("Enter a web address, like https://example.com.")?;
-            if text(body, "password").is_empty() {
-                bail!("Enter a password.");
-            }
-            services.vault.save(&db(), &origin, text(body, "username"), text(body, "password"))?;
-            done
-        }
-        "passwords/delete" => {
-            db().delete_credential(id(body)?)?;
-            done
-        }
-        "passwords/master" => {
-            let password = text(body, "password");
-            services.vault.set_master_password(&db(), (!password.is_empty()).then_some(password))?;
-            done
-        }
-        "passwords/unlock" => {
-            services.vault.unlock(&db(), text(body, "password"))?;
-            done
-        }
-        "passwords/lock" => {
-            services.vault.lock(&db());
-            done
-        }
+        _ if call == "passwords" || call.starts_with("passwords/") => passwords::handle(call, body),
 
         // ---------------- History and bookmarks ----------------
         "history" => {
@@ -631,6 +629,19 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_that_was_sent_is_wiped() {
+        let secret = zeroize::Zeroizing::new("SENT ONCE, READ ONCE, AND FORGOTTEN AFTER THAT".to_lowercase());
+        let sent = zeroize::Zeroizing::new(format!(r#"{{"id":1,"master":"{0}","list":[{{"password":"{0}"}}]}}"#, *secret).into_bytes());
+        let trace = crate::vault::memory::Trace::of(secret.as_bytes());
+        let body = Body::parse(&sent);
+        assert_eq!(text(&body.0, "master"), *secret);
+        drop((sent, secret));
+        assert!(trace.is_in_memory(), "the body still has it");
+        drop(body);
+        assert!(!trace.is_in_memory());
+    }
 
     #[test]
     fn input_is_checked() {

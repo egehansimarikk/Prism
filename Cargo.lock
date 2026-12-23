@@ -186,6 +186,7 @@ dependencies = [
  "cfg-if",
  "cipher 0.4.4",
  "cpufeatures 0.2.17",
+ "zeroize",
 ]
 
 [[package]]
@@ -211,6 +212,7 @@ dependencies = [
  "ctr",
  "ghash",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -379,6 +381,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.2.17",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -4675,6 +4678,7 @@ dependencies = [
  "wl-clipboard-rs",
  "x11rb",
  "zbus",
+ "zeroize",
  "zip",
  "zstd",
 ]

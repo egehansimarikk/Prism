@@ -8,6 +8,7 @@
 #   usr/bin/prism             symlink to ../lib/prism/prism (the binary resolves $ORIGIN through it)
 #   usr/share/applications/   prism.desktop
 #   usr/share/icons/hicolor/  32..512 PNGs and the scalable SVG
+#   usr/share/polkit-1/actions/  the action behind "unlock your saved passwords"
 #   usr/share/licenses/prism/ LICENSE
 #   usr/share/doc/prism/      README.md, CEF-CREDITS.html
 #
@@ -95,6 +96,9 @@ for size in 32 48 64 128 256 512; do
     install -Dm 644 "$root/assets/icons/prism-${size}x${size}.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/prism.png"
 done
 install -Dm 644 "$root/assets/icons/prism.svg" "$stage/usr/share/icons/hicolor/scalable/apps/prism.svg"
+
+# Lets Polkit ask for the user's password before saved passwords are shown (src/system/polkit.rs).
+install -Dm 644 "$root/packaging/io.github.egehansimarikk.prism.policy" "$stage/usr/share/polkit-1/actions/io.github.egehansimarikk.prism.policy"
 
 install -m 644 "$root/LICENSE" "$stage/usr/share/licenses/prism/LICENSE"
 install -m 644 "$root/README.md" "$stage/usr/share/doc/prism/README.md"

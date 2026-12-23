@@ -197,6 +197,7 @@ pub fn launch(id: &str) -> Result<()> {
 pub fn adopt_legacy_data(data: &Path, profile: &Path) -> Result<()> {
     let target = profile.join("prism.db");
     let old = data.join("prism.db");
+    crate::storage::db::make_private(&old);
     if target.exists() || !old.exists() {
         return Ok(());
     }
@@ -245,6 +246,21 @@ mod tests {
         assert!(!p.dir("work").exists());
         assert_eq!(p.last_used().id, DEFAULT_ID);
         assert!(p.delete(DEFAULT_ID).is_err());
+    }
+
+    #[test]
+    fn what_an_older_version_left_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (old, profile) = (dir.path().join("prism.db"), dir.path().join("default"));
+        drop(crate::storage::db::Database::open(&old).unwrap());
+        for already_adopted in [false, true] {
+            std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+            adopt_legacy_data(dir.path(), &profile).unwrap();
+            for file in [&old, &profile.join("prism.db")] {
+                assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600, "{} {already_adopted}", file.display());
+            }
+        }
     }
 
     #[test]

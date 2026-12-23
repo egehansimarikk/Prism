@@ -128,7 +128,7 @@ impl App {
             "open-extensions" => self.open_page("extensions"),
             "settings" => self.open_page("settings"),
             "manage-profiles" => self.open_page("settings/#profiles"),
-            "manage-passwords" => self.open_page("settings/#passwords"),
+            "manage-passwords" => self.open_page("passwords"),
             "clear-data" => self.open_page("settings/#privacy"),
             "import" => self.open_page("settings/#import"),
             "update" => self.open_tab(crate::system::updater::RELEASES_PAGE, true),

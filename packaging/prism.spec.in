@@ -39,6 +39,7 @@ Requires:       cairo
 Requires:       pango
 Requires:       systemd-libs
 Requires:       fontconfig
+Recommends:     polkit
 
 # The payload is prebuilt: nothing to strip, no debuginfo, no build-id links.
 %global debug_package %{nil}
@@ -78,6 +79,7 @@ update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
 /usr/bin/prism
 /usr/lib/prism
 /usr/share/applications/prism.desktop
+/usr/share/polkit-1/actions/io.github.egehansimarikk.prism.policy
 /usr/share/icons/hicolor/*/apps/prism.*
 
 %changelog

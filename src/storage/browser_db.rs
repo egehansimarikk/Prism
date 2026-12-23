@@ -180,6 +180,15 @@ impl Database {
         Ok(())
     }
 
+    /// Change a login in place; false if it is gone. Fails if another one has this site and name.
+    pub fn update_credential(&self, id: i64, origin: &str, username: &str, secret: &[u8]) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE credentials SET origin = ?2, username = ?3, secret = ?4 WHERE id = ?1",
+            params![id, origin, username, secret],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn touch_credential(&self, id: i64) -> Result<()> {
         self.conn.execute("UPDATE credentials SET used_at = ?2 WHERE id = ?1", params![id, now()])?;
         Ok(())
@@ -268,7 +277,7 @@ impl Database {
 
     /// Write a consistent copy of the whole database to `path`.
     pub fn copy_to(&self, path: &std::path::Path) -> Result<()> {
-        let mut copy = rusqlite::Connection::open(path)?;
+        let mut copy = super::db::open_private(path)?;
         rusqlite::backup::Backup::new(&self.conn, &mut copy)?.run_to_completion(256, std::time::Duration::ZERO, None)?;
         Ok(())
     }

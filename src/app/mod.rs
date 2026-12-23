@@ -21,6 +21,7 @@ mod logins;
 mod menus;
 mod newtab;
 mod omnibox;
+pub mod passwords;
 mod prompts;
 mod scripts;
 mod stitch;

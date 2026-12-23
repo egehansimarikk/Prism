@@ -14,7 +14,8 @@ depends=(
     'dbus' 'expat' 'libxkbcommon' 'cairo' 'pango' 'systemd-libs' 'fontconfig' 'gtk-update-icon-cache'
 )
 optdepends=('xdg-desktop-portal-gtk: file dialogs on GNOME and others'
-            'xdg-desktop-portal-kde: file dialogs on KDE Plasma')
+            'xdg-desktop-portal-kde: file dialogs on KDE Plasma'
+            'polkit: unlock saved passwords with your system password')
 # The bundled libcef.so is prebuilt and already stripped; its private sonames must not leak.
 options=('!strip' '!debug' '!lto' '!emptydirs')
 install=prism.install

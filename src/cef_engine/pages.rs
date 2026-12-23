@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use cef::*;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use super::view::lock;
 use super::text;
@@ -152,14 +153,17 @@ fn respond_later(job: impl FnOnce() -> Response + Send + 'static) -> ResourceHan
     )
 }
 
-/// The request body, up to 32 MiB.
-fn post_body(request: &Request) -> Vec<u8> {
+/// The request body, up to 32 MiB. It can hold passwords, so it is wiped after use.
+fn post_body(request: &Request) -> Zeroizing<Vec<u8>> {
     const LIMIT: usize = 32 << 20;
-    let Some(data) = request.post_data() else { return Vec::new() };
+    let Some(data) = request.post_data() else { return Zeroizing::default() };
     let mut elements = vec![None; data.element_count()];
     data.elements(Some(&mut elements));
-    let mut out = Vec::new();
-    for element in elements.into_iter().flatten() {
+    let elements: Vec<_> = elements.into_iter().flatten().collect();
+    // All at once: growing would leave copies behind.
+    let total = elements.iter().fold(0usize, |sum, e| sum.saturating_add(e.bytes_count())).min(LIMIT);
+    let mut out = Zeroizing::new(Vec::with_capacity(total));
+    for element in elements {
         let length = element.bytes_count().min(LIMIT.saturating_sub(out.len()));
         if length > 0 {
             let start = out.len();

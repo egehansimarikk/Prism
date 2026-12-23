@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::vault::auth::Reauth;
+
 /// Built-in search engines (`%s` is replaced by the URL-encoded query).
 pub const SEARCH_ENGINES: [(&str, &str); 6] = [
     ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
@@ -232,11 +234,13 @@ impl Default for Tabs {
 pub struct Passwords {
     pub offer_to_save: bool,
     pub autofill: bool,
+    /// How long `prism://passwords` stays unlocked after the user proved who they are.
+    pub reauth_timeout: Reauth,
 }
 
 impl Default for Passwords {
     fn default() -> Self {
-        Self { offer_to_save: true, autofill: true }
+        Self { offer_to_save: true, autofill: true, reauth_timeout: Reauth::default() }
     }
 }
 
@@ -509,6 +513,19 @@ mod tests {
         assert!(c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": "soon" } })).is_none());
         let clamped = c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": 0 } })).unwrap();
         assert_eq!(clamped.tabs.tab_sleep_timeout_minutes, 1);
+    }
+
+    #[test]
+    fn passwords_ask_again_after_two_minutes_unless_told_otherwise() {
+        let old = Config::from_json(r#"{"passwords":{"autofill":false}}"#);
+        assert!(!old.passwords.autofill);
+        assert_eq!(old.passwords.reauth_timeout, Reauth::TwoMinutes);
+        for (name, value) in [("every_time", Reauth::EveryTime), ("one_minute", Reauth::OneMinute), ("five_minutes", Reauth::FiveMinutes), ("until_tab_closes", Reauth::UntilTabCloses)] {
+            let c = old.patched(&serde_json::json!({ "passwords": { "reauth_timeout": name } })).unwrap();
+            assert_eq!(c.passwords.reauth_timeout, value);
+            assert_eq!(Config::from_json(&c.to_json()), c);
+        }
+        assert!(old.patched(&serde_json::json!({ "passwords": { "reauth_timeout": "never" } })).is_none());
     }
 
     #[test]

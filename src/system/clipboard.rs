@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,9 +24,12 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+use zeroize::Zeroizing;
 
 /// Formats worth carrying over, best first.
-const TYPES: [&str; 5] = ["text/html", "image/png", "text/uri-list", "text/plain;charset=utf-8", "chromium/x-web-custom-data"];
+const TYPES: [&str; 6] = ["text/html", "image/png", "text/uri-list", "text/plain;charset=utf-8", "chromium/x-web-custom-data", SECRET_HINT];
+/// Set to `secret`, it asks clipboard managers (Klipper, KeePassXC's convention) not to keep the text.
+const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 const LIMIT: usize = 64 << 20;
 const TEXT: &str = "text/plain;charset=utf-8";
 /// The names clients ask the plain text by, best first.
@@ -179,6 +183,64 @@ fn offer(contents: Contents) {
     }
 }
 
+/// How long a copied password stays on the clipboard.
+pub const SECRET_TIME: Duration = Duration::from_secs(45);
+
+/// The password on the clipboard, and which copy it was.
+static SECRET: Mutex<Option<(u64, Zeroizing<String>)>> = Mutex::new(None);
+
+/// Copy a password, and take it off the clipboard again after [`SECRET_TIME`]
+/// or when Prism closes, unless something else was copied since. Best effort: a
+/// clipboard manager that ignores [`SECRET_HINT`] may keep it.
+pub fn copy_secret(secret: &str) {
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+    *lock_secret() = Some((copy, Zeroizing::new(secret.to_string())));
+    offer(secret_contents(secret));
+    crate::services::get().runtime.spawn(async move {
+        tokio::time::sleep(SECRET_TIME).await;
+        // A newer copy has its own timer.
+        let _ = tokio::task::spawn_blocking(move || clear_secret(Some(copy))).await;
+    });
+}
+
+fn lock_secret() -> std::sync::MutexGuard<'static, Option<(u64, Zeroizing<String>)>> {
+    SECRET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Clear the clipboard if it still holds the copied password. With `copy`, only
+/// if that is still the latest one. Blocking; also called when Prism closes.
+pub fn clear_secret(copy: Option<u64>) {
+    let secret = lock_secret().take_if(|(latest, _)| copy.is_none_or(|c| c == *latest));
+    let Some((_, secret)) = secret else { return };
+    if let Ok(mut given) = GIVEN.lock()
+        && given.as_ref().is_some_and(|(_, contents)| still_holds(contents, &secret))
+    {
+        *given = None;
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && still_holds(&wayland_contents(), &secret)
+        && let Err(err) = copy::clear(copy::ClipboardType::Regular, copy::Seat::All)
+    {
+        eprintln!("prism: the copied password is still on the clipboard: {err}");
+    }
+    // The X11 side: all of an X11 session, or what was handed over for a paste.
+    if let Some(bridge) = BRIDGE.get()
+        && let Err(err) = bridge.withdraw(&secret)
+    {
+        eprintln!("prism: the copied password is still on the X11 clipboard: {err:#}");
+    }
+}
+
+/// Whether the clipboard still holds what was copied as a secret.
+fn still_holds(contents: &Contents, secret: &str) -> bool {
+    contents.get(TEXT).is_some_and(|text| text == secret.as_bytes())
+}
+
+fn secret_contents(secret: &str) -> Contents {
+    Contents::from([(TEXT.to_string(), secret.as_bytes().to_vec()), (SECRET_HINT.to_string(), b"secret".to_vec())])
+}
+
 /// What was last handed to Wayland. The compositor may copy it back to X11.
 static GIVEN: Mutex<Option<(Instant, Contents)>> = Mutex::new(None);
 
@@ -223,6 +285,22 @@ fn give_to_wayland(contents: &Contents) {
 }
 
 impl Bridge {
+    /// Stop offering `secret`, if that is what is offered.
+    fn withdraw(&self, secret: &str) -> Result<()> {
+        if let Ok(mut offered) = self.offered.lock() {
+            if !still_holds(&offered, secret) {
+                return Ok(());
+            }
+            *offered = Arc::default();
+        }
+        // Another program may own the clipboard by now; then it is not ours to clear.
+        if self.x.get_selection_owner(self.atoms.clipboard)?.reply()?.owner == self.window {
+            self.x.set_selection_owner(x11rb::NONE, self.atoms.clipboard, x11rb::CURRENT_TIME)?;
+            self.x.flush()?;
+        }
+        Ok(())
+    }
+
     fn run(&self) -> Result<()> {
         loop {
             match self.x.wait_for_event()? {
@@ -366,6 +444,26 @@ mod tests {
                 assert_eq!(*data, b"a", "{kind} must hold the plain text");
             }
         }
+    }
+
+    #[test]
+    fn a_secret_is_marked_for_clipboard_managers() {
+        let contents = secret_contents("hunter2");
+        let offer = wayland_offer(&contents);
+        assert_eq!(kinds(&offer), [TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT", SECRET_HINT]);
+        assert_eq!(offer.last().unwrap().1, b"secret");
+        // Read back over X11 it is still recognised as Prism's own copy.
+        assert!(TYPES.contains(&SECRET_HINT));
+    }
+
+    #[test]
+    fn only_the_copied_secret_is_cleared() {
+        assert!(still_holds(&secret_contents("hunter2"), "hunter2"));
+        // Clipboard managers may drop the hint when they take over the text.
+        assert!(still_holds(&Contents::from([(TEXT.to_string(), b"hunter2".to_vec())]), "hunter2"));
+        assert!(!still_holds(&Contents::from([(TEXT.to_string(), b"something else".to_vec())]), "hunter2"));
+        assert!(!still_holds(&Contents::from([("image/png".to_string(), vec![1])]), "hunter2"));
+        assert!(!still_holds(&Contents::new(), "hunter2"));
     }
 
     #[test]

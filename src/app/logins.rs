@@ -1,6 +1,6 @@
 //! Filling saved passwords and offering to save new ones.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -10,6 +10,7 @@ use crate::cef_engine::cdp::{self, Origin};
 use crate::cef_engine::{View, ViewId};
 use crate::services::{self, db};
 use crate::ui::{AccountRow, Popover};
+use crate::vault::auth::Refused;
 use crate::vault::{Account, Locked, Login};
 
 /// Saved accounts that fit the sign-in form of a page.
@@ -93,6 +94,8 @@ impl App {
     fn ask_master_password(&self, then: impl FnOnce(&App) + Send + 'static) {
         let spec = Spec {
             title: "Unlock your passwords".into(),
+            // Still open, so that a login on its way to be saved is not lost.
+            message: self.services.gate.master_wait(Instant::now()).map(|left| Refused::LockedOut(left).to_string()).unwrap_or_default(),
             secret: Some("Master password".into()),
             accept: "Unlock".into(),
             reject: "Cancel".into(),
@@ -100,7 +103,7 @@ impl App {
         };
         self.prompt(None, spec, move |app, answer| {
             let Some(answer) = answer else { return };
-            app.services.runtime.spawn_blocking(move || match services::get().vault.unlock(&db(), &answer.secret) {
+            app.services.runtime.spawn_blocking(move || match super::passwords::unlock_vault(&answer.secret) {
                 Ok(()) => on_ui_thread(then),
                 Err(err) => super::notify_error(format!("{err:#}")),
             });
@@ -162,7 +165,10 @@ impl App {
         self.services.runtime.spawn_blocking(move || {
             let saved = services::get().vault.save(&db(), &login.origin, &login.username, &login.password);
             match saved {
-                Ok(()) => on_ui_thread(|app| app.toast("The password was saved.")),
+                Ok(()) => {
+                    super::passwords::changed();
+                    on_ui_thread(|app| app.toast("The password was saved."));
+                }
                 Err(err) if err.is::<Locked>() => {
                     on_ui_thread(move |app| app.ask_master_password(move |app| app.store_login(login)));
                 }

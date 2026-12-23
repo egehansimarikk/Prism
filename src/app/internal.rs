@@ -6,10 +6,11 @@ use super::{capture, newtab};
 use crate::cef_engine::pages::{self, Response};
 use crate::services;
 
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 9] = [
     ("settings", "Settings", include_str!("../../ui/pages/settings.js")),
     ("history", "History", include_str!("../../ui/pages/history.js")),
     ("bookmarks", "Bookmarks", include_str!("../../ui/pages/bookmarks.js")),
+    ("passwords", "Passwords", include_str!("../../ui/pages/passwords.js")),
     ("downloads", "Downloads", include_str!("../../ui/pages/downloads.js")),
     ("extensions", "Extensions", include_str!("../../ui/pages/extensions.js")),
     ("welcome", "Welcome to Prism", include_str!("../../ui/pages/welcome.js")),

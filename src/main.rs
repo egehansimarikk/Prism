@@ -145,6 +145,8 @@ fn run(cli: &Cli) -> Result<()> {
         None => app::Start::Browser(url),
     };
     let result = run_window(services, start);
+    services.gate.lock();
+    system::clipboard::clear_secret(None);
     if services.config().privacy.clear_on_exit {
         app::api::clear_cookies();
         let _ = services::db().clear_history(0);
@@ -169,6 +171,11 @@ fn run_window(services: &'static services::Services, start: app::Start) -> Resul
     services.runtime.spawn(async {
         if let Err(err) = services::get().media.serve().await {
             eprintln!("prism: media keys and the desktop's player controls are not available: {err}");
+        }
+    });
+    services.runtime.spawn(async {
+        if let Err(err) = system::desktop::watch_absence(app::passwords::lock).await {
+            eprintln!("prism: saved passwords are not locked when the computer sleeps: {err}");
         }
     });
     slint::run_event_loop_until_quit()?;

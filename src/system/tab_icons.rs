@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn prism_pages_are_internal() {
-        for url in ["prism://newtab/", "prism://settings", "prism://history", "prism://bookmarks", "prism://downloads", "prism://extensions", "prism://welcome", "PRISM://Welcome"] {
+        for url in ["prism://newtab/", "prism://settings", "prism://history", "prism://bookmarks", "prism://passwords", "prism://downloads", "prism://extensions", "prism://welcome", "PRISM://Welcome"] {
             assert!(is_internal(url), "{url}");
         }
         for url in ["https://prism.example/", "http://example.com/prism://", "about:blank", "", "prism:/x", "é"] {

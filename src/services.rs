@@ -16,6 +16,7 @@ use crate::profiles::{Profile, Profiles};
 use crate::sites::Sites;
 use crate::storage::db::Database;
 use crate::vault::Vault;
+use crate::vault::auth::AuthGate;
 
 pub struct Services {
     pub runtime: tokio::runtime::Runtime,
@@ -27,6 +28,8 @@ pub struct Services {
     pub adblock: Adblock,
     pub sites: Sites,
     pub vault: Vault,
+    /// Asks who is at the keyboard before saved passwords are shown.
+    pub gate: AuthGate,
     pub userscripts: Userscripts,
     pub extensions: Manager,
     pub downloads: Downloads,
@@ -68,6 +71,7 @@ pub fn init(profiles: Profiles, profile: &Profile) -> Result<&'static Services> 
         adblock: Adblock::new(dir.join("filters"), blocked),
         sites: Sites::load(&db),
         vault: Vault::new(&profile.id, &dir, &db),
+        gate: AuthGate::default(),
         userscripts: Userscripts::load(&db, dir.join("userscripts"), &config),
         extensions: Manager::new(dir.join("extensions")),
         downloads: Downloads::new(config.downloads.max_active),
@@ -129,6 +133,10 @@ impl Services {
         }
         if old.downloads.max_active != new.downloads.max_active {
             self.downloads.set_max_active(new.downloads.max_active);
+        }
+        if old.passwords.reauth_timeout != new.passwords.reauth_timeout {
+            // A stricter choice counts at once.
+            crate::app::passwords::lock();
         }
         if old.extensions != new.extensions {
             self.userscripts.rebuild(&new);

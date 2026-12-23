@@ -4,6 +4,8 @@
 //! The connection sits behind one mutex (`services::db()`); every query here
 //! is an indexed lookup or a short bounded scan.
 
+use std::fs::{OpenOptions, Permissions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -133,12 +135,37 @@ pub struct Database {
     pub(super) conn: Connection,
 }
 
+/// Let only the user read `path` and the files SQLite keeps beside it.
+pub fn make_private(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let Ok(found) = std::fs::metadata(&file) else { continue };
+        if found.permissions().mode() & 0o077 != 0
+            && let Err(err) = std::fs::set_permissions(&file, Permissions::from_mode(0o600))
+        {
+            eprintln!("prism: other users may be able to read {}: {err}", file.display());
+        }
+    }
+}
+
+/// Open a database that only the user can read, or create it.
+pub(super) fn open_private(path: &Path) -> rusqlite::Result<Connection> {
+    // SQLite would create it for everyone; what it puts beside it gets the same mode. An existing file
+    // is not opened here: closing it would drop the locks this process has on it.
+    if !path.exists() {
+        let _ = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+    }
+    make_private(path);
+    Connection::open(path)
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
         }
-        let conn = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let conn = open_private(path).with_context(|| format!("cannot open {}", path.display()))?;
         Self::init(conn)
     }
 
@@ -587,6 +614,30 @@ mod tests {
         db.delete_bookmark(ids[1]).unwrap();
         db.reorder_bookmark(ids[2], 0).unwrap();
         assert_eq!(bar(&db), ["c", "a"], "gaps in the numbering do not matter");
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn only_the_user_can_read_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prism.db");
+        let files = ["prism.db", "prism.db-wal", "prism.db-shm"].map(|name| dir.path().join(name));
+        let db = Database::open(&path).unwrap();
+        db.add_bookmark("a", "https://a.test/", BOOKMARKS_BAR).unwrap();
+        assert_eq!(files.each_ref().map(|f| mode(f)), [0o600; 3], "new");
+        // As older versions left it, also after a crash. The other connection keeps the files there.
+        for file in &files {
+            std::fs::set_permissions(file, Permissions::from_mode(0o644)).unwrap();
+        }
+        let again = Database::open(&path).unwrap();
+        assert_eq!(files.each_ref().map(|f| mode(f)), [0o600; 3], "existing");
+        assert_eq!(bar(&again), ["a"]);
+        let copy = dir.path().join("copy.db");
+        again.copy_to(&copy).unwrap();
+        assert_eq!(mode(&copy), 0o600, "copy");
     }
 
     #[test]

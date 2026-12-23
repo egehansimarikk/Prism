@@ -47,7 +47,7 @@ Architecture: amd64
 Installed-Size: $size_kb
 Maintainer: Prism contributors <noreply@github.com>
 Depends: ${joined%, }
-Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome
+Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, polkitd | policykit-1
 Homepage: https://github.com/egehansimarikk/prism
 Description: Material You web browser for Linux
  Prism is a fast, private web browser with a Slint interface over an

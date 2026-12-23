@@ -400,6 +400,7 @@ impl App {
         self.services.userscripts.forget(view);
         crate::hid::bridge::context_gone(view, None);
         self.logins.borrow_mut().remove(&view);
+        super::passwords::page_gone(view);
         self.shown.borrow_mut().retain(|v| *v != view);
         self.forget_prompts(view);
     }

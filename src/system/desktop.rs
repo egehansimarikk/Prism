@@ -86,6 +86,24 @@ pub async fn watch_scheme(changed: impl Fn(Option<bool>)) -> zbus::Result<()> {
     Ok(())
 }
 
+/// Call `away` when the computer is about to sleep or the session is locked (logind).
+pub async fn watch_absence(away: impl Fn()) -> zbus::Result<()> {
+    use futures_util::StreamExt;
+    let bus = zbus::Connection::system().await?;
+    let signal = |interface: &'static str, member: &'static str| -> zbus::Result<zbus::MatchRule<'static>> {
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.freedesktop.login1")?;
+        Ok(rule.interface(interface)?.member(member)?.build())
+    };
+    let sleep = zbus::MessageStream::for_match_rule(signal("org.freedesktop.login1.Manager", "PrepareForSleep")?, &bus, Some(8)).await?;
+    let lock = zbus::MessageStream::for_match_rule(signal("org.freedesktop.login1.Session", "Lock")?, &bus, Some(8)).await?;
+    // Also on waking up, which costs nothing. Another user's session being locked is not worth telling apart.
+    let mut signals = futures_util::stream::select(sleep, lock);
+    while let Some(Ok(_)) = signals.next().await {
+        away();
+    }
+    Ok(())
+}
+
 /// Whether Prism is the desktop's default web browser.
 pub fn is_default_browser() -> Option<bool> {
     let out = Command::new("xdg-settings").args(["get", "default-web-browser"]).stderr(Stdio::null()).output().ok()?;

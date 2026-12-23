@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Belongs in /usr/share/polkit-1/actions; see src/system/polkit.rs. -->
+<policyconfig>
+  <vendor>Prism</vendor>
+  <vendor_url>https://github.com/egehansimarikk/prism</vendor_url>
+  <icon_name>prism</icon_name>
+
+  <action id="io.github.egehansimarikk.prism.unlock-passwords">
+    <description>Show and change the passwords saved in Prism</description>
+    <message>Prism wants to unlock your saved passwords</message>
+    <defaults>
+      <!-- The user's own password, not an administrator's. Not auth_self_keep: Prism itself
+           decides how long an answer lasts, down to asking every time.
+           The same for sessions logind does not call active, as with some Wayland
+           compositors: "no" would refuse there instead of asking. -->
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

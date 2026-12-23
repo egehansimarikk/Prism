@@ -38,6 +38,12 @@ ln -sfn "$prefix/lib/prism/prism" "$dest$prefix/bin/prism"
 install -d "$dest$prefix/share"
 cp -a "$here/share/." "$dest$prefix/share/"
 
+# Polkit reads actions from system folders only; elsewhere the file would do nothing.
+case $prefix in
+    /usr | /usr/local) ;;
+    *) rm -f "$dest$prefix/share/polkit-1/actions/io.github.egehansimarikk.prism.policy" ;;
+esac
+
 # A launcher outside the default PATH needs an absolute Exec line.
 entry=$dest$prefix/share/applications/prism.desktop
 case $prefix in
