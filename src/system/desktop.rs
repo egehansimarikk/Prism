@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const DESKTOP_ID: &str = "prism.desktop";
+/// The file name of Prism's desktop entry; [`APP_ID`] with its extension.
+pub const DESKTOP_ID: &str = "prism.desktop";
 
 /// Reveal `path` in the file manager (`org.freedesktop.FileManager1.ShowItems`),
 /// falling back to opening the parent folder.
@@ -26,6 +27,8 @@ pub async fn show_in_folder(path: &Path) {
 pub fn open_path(path: &Path) {
     if let Err(err) = Command::new("xdg-open")
         .arg(path)
+        // Names Prism (see `cef_engine::branding`), which the program that opens is not.
+        .env_remove("CHROME_DESKTOP")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

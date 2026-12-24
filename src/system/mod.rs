@@ -1,9 +1,11 @@
 //! Host-system integration.
 
+pub mod activation;
 pub mod clipboard;
 pub mod desktop;
 pub mod favicons;
 pub mod file_drag;
+pub mod notifications;
 pub mod polkit;
 pub mod tab_icons;
 pub mod updater;
@@ -37,6 +39,7 @@ pub fn open_external(url: &str) {
     }
     if let Err(err) = cmd
         .arg(url)
+        .env_remove("CHROME_DESKTOP")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

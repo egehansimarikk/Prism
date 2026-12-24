@@ -98,6 +98,8 @@ fn run(cli: &Cli) -> Result<()> {
     cef_engine::reserve_pipe()?;
     // Before any thread exists: it forks.
     let sandbox = cef_engine::sandbox_available();
+    // Also before any thread: it changes the environment.
+    cef_engine::branding::claim_desktop_entry();
     if !sandbox {
         eprintln!("prism: this system does not allow unprivileged user namespaces; pages run without Chromium's sandbox");
     }
@@ -176,6 +178,11 @@ fn run_window(services: &'static services::Services, start: app::Start) -> Resul
     services.runtime.spawn(async {
         if let Err(err) = system::desktop::watch_absence(app::passwords::lock).await {
             eprintln!("prism: saved passwords are not locked when the computer sleeps: {err}");
+        }
+    });
+    services.runtime.spawn(async {
+        if let Err(err) = system::notifications::watch().await {
+            eprintln!("prism: clicking a notification does not bring its page to the front: {err}");
         }
     });
     slint::run_event_loop_until_quit()?;

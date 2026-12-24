@@ -73,6 +73,12 @@ HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and
 - `cef_engine/pipe.rs`: browser-wide DevTools over `--remote-debugging-pipe` (fds 3/4), the only way to load Chrome extensions at run time (`extensions/manager.rs`).
 - `hid/`: Prism's own `navigator.hid`, since CEF has no device chooser off screen.
 
+### Desktop notifications
+
+Chromium sends web notifications over D-Bus itself. `cef_engine/branding.rs` makes them Prism's: `CHROME_DESKTOP` (set in `main` before any thread) gives the desktop entry, a `ResourceBundleHandler` gives the name and the logo. The logo has to be a Lottie image (`assets/icons/prism-64x64.lottie.json`, redraw it when `prism.svg` changes), because Chromium ignores a PNG there. Its resource number `LOGO_ID` belongs to the pinned CEF version; a unit test checks it. Remove `CHROME_DESKTOP` from the environment of other programs Prism starts.
+
+CEF drops a page's `window.focus()`. `extensions/focus_hook.js` reports it, and if `system/notifications.rs` saw a notification clicked just before, `App::come_forward` shows the tab and takes the focus with the click's activation token (`system/activation.rs`). A service worker's `clients.focus()` is not covered.
+
 ### Optional CEF runtime (H.264/AAC)
 
 `cef_engine/runtime.rs`. Opt-in from `prism://settings`: downloads the `.tar.zst` named by the manifest at `MANIFEST_URL` (https, same host, SHA-256 and size checked, plain files only) into `<data>/cef-runtime/<release>-<sha8>/` and puts a copy of the Prism binary beside it. `libcef.so` is linked in (`DT_NEEDED`), so it cannot be swapped in-process: `main` calls `runtime::use_installed()` after `Cli::parse()` and `exec`s the copy (env `PRISM_CEF_RUNTIME`, `PRISM_REAL_EXE`). Use `updater::current_exe_path()`, never `current_exe()`, to name Prism for launchers and child processes. The copy must pass `--version` first; a start that never reaches `runtime::started()` (state `starting` pid dead) or a failed `start()` switches the runtime off and falls back to stock (`PRISM_STOCK_CEF=1` forces that). The runtime's CEF release must equal `CEF_VERSION` in `build.rs` (exported as `PRISM_CEF_VERSION`). Restart = `runtime::request_restart()` + quit; `main` re-execs after `cef::shutdown`. `scripts/pack-cef-runtime.sh` makes archive and manifest.

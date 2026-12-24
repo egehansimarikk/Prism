@@ -9,6 +9,7 @@
 //! profile's own folder, so cookies, cache, extensions and crashes of two
 //! profiles never meet, and both can be open at the same time.
 
+pub mod branding;
 pub mod cdp;
 pub mod certs;
 pub mod client;
@@ -160,6 +161,10 @@ wrap_app! {
             registrar.add_custom_scheme(Some(&pages::SCHEME.into()), isolated);
             // Extensions fetch from this one, which isolation would forbid; it checks who asks.
             registrar.add_custom_scheme(Some(&pages::BRIDGE_SCHEME.into()), shared);
+        }
+
+        fn resource_bundle_handler(&self) -> Option<ResourceBundleHandler> {
+            self.switches.as_ref().map(|_| branding::resources())
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {

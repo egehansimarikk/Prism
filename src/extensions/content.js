@@ -294,6 +294,8 @@
   addEventListener("pagehide", (event) => {
     if (media && !event.persisted) send("media", { state: { playing: false, title: "", artist: "", album: "", art: "", position: 0, duration: 0, next: false, previous: false, audible: false, gone: true, volume: 1 } });
   });
+  // From `focus_hook.js`.
+  document.addEventListener("__MEDIA_EVENT__-focus", () => send("focus"));
   document.addEventListener("__MEDIA_EVENT__-has", (event) => {
     const [, action, has] = /^(\w+)([+-])$/.exec(String(event.detail)) || [];
     if (action in can) { can[action] = has === "+"; report(); }

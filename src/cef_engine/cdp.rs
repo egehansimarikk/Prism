@@ -116,13 +116,9 @@ fn set_up(view: &View, session: Option<String>, ready: impl FnOnce() + Send + 's
         call(view, None, "Page.setLifecycleEventsEnabled", json!({ "enabled": true }), |_| {});
     }
     call(view, session.clone(), "Runtime.addBinding", json!({ "name": BINDING, "executionContextName": WORLD }), |_| {});
-    call(
-        view,
-        session.clone(),
-        "Page.addScriptToEvaluateOnNewDocument",
-        json!({ "source": crate::extensions::content::media_hook(), "runImmediately": true }),
-        |_| {},
-    );
+    for hook in [crate::extensions::content::media_hook(), crate::extensions::content::focus_hook()] {
+        call(view, session.clone(), "Page.addScriptToEvaluateOnNewDocument", json!({ "source": hook, "runImmediately": true }), |_| {});
+    }
     // WebHID, in the page's own world. Only the page's process gets the binding.
     if session.is_none() {
         call(view, None, "Runtime.addBinding", json!({ "name": crate::hid::bridge::binding() }), |_| {});

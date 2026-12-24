@@ -6,6 +6,13 @@ of the pushed tag. Add the section before tagging.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-24
+
+### Fixed
+
+- **Notifications from websites said "Chromium".** They now carry Prism's name and icon, and the desktop's notification settings list them under Prism.
+- **Clicking a website's notification did not bring up its page.** When the page asks for its window after the click, Prism now shows its tab and comes to the front, on Wayland too.
+
 ## [0.1.9] - 2026-12-23
 
 ### Added

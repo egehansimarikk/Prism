@@ -644,6 +644,20 @@ impl App {
         });
     }
 
+    /// The notification of the page in `view` was clicked: show the page. `token` is what the
+    /// notification server gave for it, needed to take the focus on Wayland.
+    pub fn come_forward(&self, view: ViewId, token: Option<String>) {
+        use slint::winit_030::WinitWindowAccessor;
+        if let Some(tab) = self.tab_of(view, |_| ()) {
+            self.select(tab);
+        }
+        let activated = token.and_then(|token| self.ui.window().with_winit_window(|w| crate::system::activation::activate(w, token)));
+        // On X11, or without a token.
+        if !matches!(activated, Some(Ok(()))) {
+            self.raise();
+        }
+    }
+
     // ---------------- Messages ----------------
 
     pub fn toast(&self, message: &str) {

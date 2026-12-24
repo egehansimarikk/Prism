@@ -26,6 +26,11 @@ pub fn media_hook() -> &'static str {
     SCRIPT.get_or_init(|| include_str!("media_hook.js").replace("__MEDIA_EVENT__", event_name()))
 }
 
+pub fn focus_hook() -> &'static str {
+    static SCRIPT: OnceLock<String> = OnceLock::new();
+    SCRIPT.get_or_init(|| include_str!("focus_hook.js").replace("__MEDIA_EVENT__", event_name()))
+}
+
 pub fn script() -> &'static str {
     static SCRIPT: OnceLock<String> = OnceLock::new();
     SCRIPT.get_or_init(|| include_str!("content.js").replace("__MEDIA_EVENT__", event_name()))
@@ -43,6 +48,8 @@ enum Message {
     LoginUser { username: String },
     LoginSubmit { username: String, password: String },
     Media { state: State },
+    /// The page called `window.focus()`.
+    Focus,
     Store,
     StoreInstall { id: String },
     StoreRemove { id: String },
@@ -106,6 +113,13 @@ pub fn received(view: &View, origin: Origin, body: Value) {
             crate::app::on_view(view.id, move |app| app.login_submitted(view.id, login));
         }
         Message::Media { state } => services.media.update(&view, origin, state),
+        Message::Focus => {
+            services.runtime.spawn(async move {
+                if let Some(token) = crate::system::notifications::take_click().await {
+                    crate::app::on_view(view.id, move |app| app.come_forward(view.id, token));
+                }
+            });
+        }
         Message::Store | Message::StoreInstall { .. } | Message::StoreRemove { .. } => {
             if !top || host_of(&page) != "chromewebstore.google.com" {
                 return;
@@ -135,6 +149,7 @@ mod tests {
     fn scripts_share_one_unguessable_event_name() {
         assert!(script().contains(event_name()) && media_hook().contains(event_name()));
         assert!(!script().contains("__MEDIA_EVENT__") && !media_hook().contains("__MEDIA_EVENT__"));
+        assert!(focus_hook().contains(event_name()) && !focus_hook().contains("__MEDIA_EVENT__"));
         assert!(event_name().len() > 12);
     }
 
@@ -144,6 +159,7 @@ mod tests {
         assert!(matches!(parse(r#"{"t":"hello","top":true,"url":"x"}"#), Ok(Message::Hello)));
         assert!(matches!(parse(r#"{"t":"login-submit","username":"a","password":"b"}"#), Ok(Message::LoginSubmit { .. })));
         assert!(matches!(parse(r#"{"t":"login-focus","rect":[1,2.5,3,4]}"#), Ok(Message::LoginFocus { .. })));
+        assert!(matches!(parse(r#"{"t":"focus","top":true,"url":"x"}"#), Ok(Message::Focus)));
         assert!(parse(r#"{"t":"format-disk"}"#).is_err());
     }
 
